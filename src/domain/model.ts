@@ -102,7 +102,7 @@ export interface Delivery {
   /** Number of items the partner carries; defaults to 1 when absent. */
   itemCount?: number
   /** Who pays for the job; defaults to Prepaid when absent. */
-  paymentMode?: 'Prepaid' | 'Cash on delivery'
+  paymentMode?: 'Prepaid' | 'Cash on delivery' | 'UPI'
   /** Partner payout in ₹ chosen by the Administrator, null when not set. */
   partnerEarnings?: number | null
   /** Optional customer handover details sent to the partner. */
@@ -276,7 +276,7 @@ export interface LiveOrderSnapshot {
   etaMinutes: number
   earnings: number
   itemCount: number
-  paymentMode: 'Prepaid' | 'Cash on delivery'
+  paymentMode: 'Prepaid' | 'Cash on delivery' | 'UPI'
   note: string | null
   dropOtp: string | null
   requestedAt: string | null

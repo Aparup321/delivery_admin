@@ -5,7 +5,7 @@ import { getPartnerEligibility, hasPartnerAccepted, livePresenceState, liveServi
 import { buildKycQueue, documentTracksExpiry, liveApplicationStatus, liveDocumentsBlocked, partnerVerification } from '../src/domain/kyc.ts'
 import { appReducer, type AppFrame, type OperationAction } from '../src/state/operationsReducer.ts'
 import { loadOperationsState, saveOperationsState } from '../src/data/persistence.ts'
-import { decodeFirestoreFields, normalizePartnerAppDocuments, normalizePartnerAppPresence, normalizePartnerAppRecords, parseFirebaseConfigJson, partnerAppCollectionDocumentEndpoint, partnerAppDocumentEndpoint, partnerAppEndpoint, syncPartnerAppPresence } from '../src/services/partnerApp.ts'
+import { decodeFirestoreFields, isWithdrawalSupportTicket, normalizePartnerAppDocuments, normalizePartnerAppPresence, normalizePartnerAppRecords, parseFirebaseConfigJson, partnerAppCollectionDocumentEndpoint, partnerAppDocumentEndpoint, partnerAppEndpoint, syncPartnerAppPresence } from '../src/services/partnerApp.ts'
 import { buildPartnerAppWriteIntent } from '../src/services/partnerAppIntent.ts'
 import { normalizeLiveDeliveries } from '../src/services/liveDeliveries.ts'
 import { clearDemoLocalWorkflow, hasDemoLocalWorkflow, markDemoLocalWorkflow, mergeSharedPayload, toSharedPayload } from '../src/services/sharedState.ts'
@@ -1039,6 +1039,7 @@ test('a newly synced delivery_app support ticket creates one unread admin notifi
   assert.ok(ticketNotification)
   assert.equal(ticketNotification?.readAt, null)
   assert.equal(ticketNotification?.relatedRecordId, 'ticket-1001')
+  assert.equal(ticketNotification?.relatedPath, '/admin/support?ticket=ticket-1001')
   assert.match(ticketNotification?.title ?? '', /Unable to go online/)
 
   const repeated = apply(synced, {
@@ -1048,6 +1049,17 @@ test('a newly synced delivery_app support ticket creates one unread admin notifi
     tickets: synced.data.partnerAppTickets,
   })
   assert.equal(repeated.data.notifications.filter((item) => item.relatedRecordId === 'ticket-1001').length, 1)
+})
+
+test('withdrawal support tickets are identified so resolving them also settles the payout', () => {
+  assert.equal(isWithdrawalSupportTicket({
+    subject: 'High priority · Withdrawal request #WD-ABC',
+    message: 'Withdrawal requested for #WD-ABC. Amount ₹500.',
+  }), true)
+  assert.equal(isWithdrawalSupportTicket({
+    subject: 'Unable to go online',
+    message: 'The app says my account is paused.',
+  }), false)
 })
 
 test('a live delivery_app application can be reviewed, approved, and linked without a local application record', () => {
@@ -1168,6 +1180,27 @@ test('assigning a linked partner builds a delivery offer write for delivery_app'
     assert.equal(cancelIntent.partnerAppUid, 'live-assignee-uid')
     assert.equal(cancelIntent.reason, 'Customer changed the window')
   }
+})
+
+test('UPI deliveries require an order value and never carry a cash collection amount', () => {
+  const frame = identifyMainAdmin(frameWithDemo())
+  const base = {
+    type: 'delivery.create' as const,
+    pickup: 'New Town', drop: 'Salt Lake', packageSize: 'Small' as const, weight: 1.5,
+    vehicle: 'Any' as const, scheduledStart: '2026-06-01T11:00:00.000Z',
+    scheduledEnd: '2026-06-01T12:00:00.000Z', instructions: 'Pay by UPI',
+    category: 'Grocery' as const, itemCount: 1, paymentMode: 'UPI' as const,
+  }
+  const missingAmount = apply(frame, base)
+  assert.equal(missingAmount.feedback?.kind, 'error')
+  assert.match(missingAmount.feedback?.message ?? '', /order value/i)
+
+  const created = apply(frame, { ...base, orderValue: 450, collectAmount: 200 })
+  expectSuccess(created)
+  const delivery = created.data.deliveries[0]
+  assert.equal(delivery.paymentMode, 'UPI')
+  assert.equal(delivery.orderValue, 450)
+  assert.equal(delivery.collectAmount, null)
 })
 
 test('editing an unassigned delivery updates shared details without a live write', () => {
@@ -2277,6 +2310,12 @@ test('presence and ticket no-ops do not create a new state frame', () => {
   const beforeTickets = frame.sequence
   const tickets = apply(frame, { type: 'partnerApp.tickets', tickets: frame.data.partnerAppTickets, at: '2026-11-28T08:03:00.000Z' })
   assert.equal(tickets.sequence, beforeTickets)
+  const repolledTickets = apply(tickets, {
+    type: 'partnerApp.tickets',
+    tickets: frame.data.partnerAppTickets.map((ticket) => ({ ...ticket, syncedAt: '2026-11-28T08:04:00.000Z' })),
+    at: '2026-11-28T08:04:00.000Z',
+  })
+  assert.equal(repolledTickets.sequence, beforeTickets)
 })
 
 test('history pruning removes only activity older than the cutoff and records an audit event', () => {

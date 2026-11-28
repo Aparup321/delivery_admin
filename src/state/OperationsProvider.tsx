@@ -291,7 +291,11 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
           etaMinutes: item.etaMinutes,
           earnings: item.earnings,
           itemCount: item.itemCount,
-          paymentMode: item.paymentMode === 'Cash on delivery' ? 'Cash on delivery' as const : 'Prepaid' as const,
+          paymentMode: item.paymentMode.trim().toLowerCase() === 'cash on delivery'
+            ? 'Cash on delivery' as const
+            : item.paymentMode.trim().toLowerCase() === 'upi'
+              ? 'UPI' as const
+              : 'Prepaid' as const,
           note: item.note,
           dropOtp: item.dropOtp,
           requestedAt: item.requestedAt,

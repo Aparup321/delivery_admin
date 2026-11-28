@@ -1,5 +1,12 @@
 import { useEffect, useRef, type FormEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { DeliveryStatus, DocumentStatus, OfferStatus, PartnerAvailability } from '../domain/model'
+
+// Multiple dialogs can briefly overlap (for example a confirm dialog on top of
+// a details dialog). Only the first one locks body scrolling and only the last
+// one restores it.
+let openDialogCount = 0
+let bodyStateBeforeDialogs: { overflow: string; paddingRight: string } | null = null
 
 export type IconName = 'overview' | 'deliveries' | 'partners' | 'applications' | 'kyc' | 'notifications' | 'audit' | 'settings' | 'search' | 'plus' | 'chevron' | 'arrow' | 'clock' | 'pin' | 'filter' | 'sort' | 'more' | 'close' | 'check' | 'alert' | 'calendar' | 'bike' | 'scooter' | 'van' | 'menu' | 'refresh' | 'file' | 'user' | 'shield' | 'route' | 'truck' | 'check-circle' | 'external' | 'lock' | 'home' | 'download' | 'eye' | 'edit' | 'logout' | 'sparkle' | 'info' | 'locate'
 
@@ -94,17 +101,36 @@ export function EmptyState({ title, detail, action }: { title: string; detail: s
 
 export function Dialog({ title, eyebrow = 'OPERATIONS WORKFLOW', children, onClose, wide = false }: { title: string; eyebrow?: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
   const dialogRef = useRef<HTMLElement>(null)
+  const onCloseRef = useRef(onClose)
+
+  useEffect(() => {
+    onCloseRef.current = onClose
+  }, [onClose])
 
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const body = document.body
+    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth
+    if (openDialogCount === 0) {
+      bodyStateBeforeDialogs = {
+        overflow: body.style.overflow,
+        paddingRight: body.style.paddingRight,
+      }
+      body.style.overflow = 'hidden'
+      if (scrollbarWidth > 0) {
+        const currentPadding = Number.parseFloat(window.getComputedStyle(body).paddingRight) || 0
+        body.style.paddingRight = `${currentPadding + scrollbarWidth}px`
+      }
+    }
+    openDialogCount += 1
     const focusable = () => Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]') ?? [])
     const preferred = dialogRef.current?.querySelector<HTMLElement>('input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled)')
-    ;(preferred ?? focusable()[0])?.focus()
+    ;(preferred ?? focusable()[0])?.focus({ preventScroll: true })
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
-        onClose()
+        onCloseRef.current()
         return
       }
       if (event.key !== 'Tab') return
@@ -114,25 +140,31 @@ export function Dialog({ title, eyebrow = 'OPERATIONS WORKFLOW', children, onClo
       const last = elements[elements.length - 1]
       if (event.shiftKey && document.activeElement === first) {
         event.preventDefault()
-        last.focus()
+        last.focus({ preventScroll: true })
       } else if (!event.shiftKey && document.activeElement === last) {
         event.preventDefault()
-        first.focus()
+        first.focus({ preventScroll: true })
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
-      previousFocus?.focus()
+      openDialogCount = Math.max(0, openDialogCount - 1)
+      if (openDialogCount === 0 && bodyStateBeforeDialogs) {
+        body.style.overflow = bodyStateBeforeDialogs.overflow
+        body.style.paddingRight = bodyStateBeforeDialogs.paddingRight
+        bodyStateBeforeDialogs = null
+      }
+      if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true })
     }
-  }, [onClose])
+  }, [])
 
-  return <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+  return createPortal(<div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
     <section ref={dialogRef} className={`dialog ${wide ? 'dialog-wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby="dialog-title">
       <div className="dialog-heading"><div><span className="eyebrow">{eyebrow}</span><h2 id="dialog-title">{title}</h2></div><button className="icon-button" aria-label="Close dialog" onClick={onClose}><Icon name="close" /></button></div>
       {children}
     </section>
-  </div>
+  </div>, document.body)
 }
 
 export function ConfirmDialog({ title, detail, reasonLabel = 'Reason', confirmLabel = 'Confirm', danger = false, onCancel, onConfirm }: { title: string; detail: string; reasonLabel?: string; confirmLabel?: string; danger?: boolean; onCancel: () => void; onConfirm: (reason: string) => void }) {

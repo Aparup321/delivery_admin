@@ -295,7 +295,7 @@ function AdminWorkspace({ session, onSignedOut }: { session: AdminSession; onSig
           {routePath === '/admin/kyc' && <KycReviewPage data={frame.data} open={open} />}
           {partnerMatch && <PartnerProfilePage data={frame.data} open={open} partnerId={selectedPartnerId} initialDocumentId={query.get('document')} />}
           {routePath === '/admin/notifications' && <NotificationsPage data={frame.data} open={open} />}
-          {routePath === '/admin/support' && <SupportTicketsPage data={frame.data} open={open} />}
+          {routePath === '/admin/support' && <SupportTicketsPage data={frame.data} open={open} ticketFromUrl={query.get('ticket') ?? undefined} />}
           {routePath === '/admin/audit-logs' && <AuditLogsPage data={frame.data} />}
           {routePath === '/admin/settings' && <SettingsPage data={frame.data} initialTab={query.get('tab') ?? undefined} />}
           {routePath === '/admin/administrators' && <AdministratorsPage data={frame.data} />}

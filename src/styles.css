@@ -876,7 +876,7 @@ a { color: inherit; }
 .kyc-issue-text { display: inline-block; max-width: 190px; overflow: hidden; color: #a24850; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
 .kyc-reviewer-text { color: #777180; font-size: 8px; }
 
-.dialog-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; overflow-y: auto; padding: 20px; background: rgba(23,18,32,.42); backdrop-filter: blur(2px); animation: fade-in .16s ease-out; }
+.dialog-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; overflow-y: auto; padding: 20px; background: rgba(23,18,32,.5); animation: fade-in .16s ease-out; }
 .dialog { width: min(480px, 100%); max-height: calc(100vh - 40px); overflow-y: auto; background: #fff; border: 1px solid rgba(255,255,255,.55); border-radius: 9px; box-shadow: 0 20px 60px rgba(25,21,43,.25); animation: dialog-in .22s cubic-bezier(.2,.8,.2,1); }
 .dialog-wide { width: min(700px, 100%); }
 .dialog-heading { position: sticky; top: 0; z-index: 2; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 16px 18px 13px; background: #fff; border-bottom: 1px solid #efedf3; }
@@ -890,6 +890,9 @@ a { color: inherit; }
 .field-label textarea { resize: vertical; line-height: 1.45; }
 .field-label input::placeholder, .field-label textarea::placeholder { color: #a29daa; }
 .field-label input:focus, .field-label select:focus, .field-label textarea:focus { border-color: #ad96df; outline: 0; box-shadow: 0 0 0 3px rgba(113,60,224,.08); }
+.field-label.has-error input, .field-label.has-error select, .field-label.has-error textarea { border-color: #d98c93; background: #fffafb; }
+.field-error { color: #b0444d; font-size: 8.5px; font-weight: 550; line-height: 1.4; }
+.delivery-form-summary { font-size: 9px; line-height: 1.45; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; padding-top: 12px; border-top: 1px solid #efedf3; }
 .admin-account { display: grid; gap: 13px; padding: 16px 18px 17px; }
 .admin-account-hero { display: flex; align-items: center; gap: 11px; padding: 13px; background: linear-gradient(135deg, #fbf9ff, #f2ecfc); border: 1px solid #e9e0f7; border-radius: 6px; }

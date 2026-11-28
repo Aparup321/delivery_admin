@@ -67,7 +67,7 @@ export type PartnerAppWriteIntent =
     etaMinutes: number
     earnings: number
     itemCount: number
-    paymentMode: 'Prepaid' | 'Cash on delivery'
+    paymentMode: 'Prepaid' | 'Cash on delivery' | 'UPI'
     customerName: string | null
     customerPhone: string | null
     orderValue: number | null
@@ -97,7 +97,7 @@ export type PartnerAppWriteIntent =
     etaMinutes: number
     earnings: number
     itemCount: number
-    paymentMode: 'Prepaid' | 'Cash on delivery'
+    paymentMode: 'Prepaid' | 'Cash on delivery' | 'UPI'
     customerName: string | null
     customerPhone: string | null
     orderValue: number | null

@@ -646,9 +646,11 @@ async function patchFirestoreDocument(
   documentId: string,
   fields: Record<string, unknown>,
   fieldPaths: string[],
+  requireExisting = false,
 ): Promise<void> {
   const url = new URL(partnerAppCollectionDocumentEndpoint(config, collection, documentId))
   for (const path of fieldPaths) url.searchParams.append('updateMask.fieldPaths', path)
+  if (requireExisting) url.searchParams.set('currentDocument.exists', 'true')
   const headers: Record<string, string> = { Accept: 'application/json', 'Content-Type': 'application/json' }
   const accessToken = await resolvePartnerAppToken(token, config.apiKey)
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
@@ -676,6 +678,39 @@ function encodeFirestoreValue(value: unknown): unknown {
 
 export async function updateSupportTicketStatus(config: PartnerAppConfig, token: string, ticketId: string, status: string) {
   await patchFirestoreDocument(config, token, 'support_tickets', ticketId, { status, updatedAt: new Date().toISOString() }, ['status', 'updatedAt'])
+}
+
+/** Withdrawal requests are created together with a matching support ticket. */
+export function isWithdrawalSupportTicket(ticket: Pick<PartnerAppTicket, 'subject' | 'message'>) {
+  return /withdrawal request/i.test(ticket.subject ?? '') || /withdrawal requested for/i.test(ticket.message ?? '')
+}
+
+/**
+ * Mirrors a withdrawal ticket's settlement state into the partner app's
+ * `payments` document. The ticket and payment documents share the same id.
+ * A missing payment row is not an error for older or manually created tickets.
+ */
+export async function updateWithdrawalPaymentStatus(
+  config: PartnerAppConfig,
+  token: string,
+  paymentId: string,
+  status: 'processing' | 'paid' | 'rejected',
+) {
+  try {
+    await patchFirestoreDocument(
+      config,
+      token,
+      'payments',
+      paymentId,
+      { status, updatedAt: new Date().toISOString() },
+      ['status', 'updatedAt'],
+      true,
+    )
+    return true
+  } catch (error) {
+    if (error instanceof PartnerAppRequestError && error.message.includes('(HTTP 404)')) return false
+    throw error
+  }
 }
 
 export async function writePartnerDocumentReview(

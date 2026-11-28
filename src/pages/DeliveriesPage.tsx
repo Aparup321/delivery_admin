@@ -44,6 +44,24 @@ function localInputValue(date: Date) {
   return shifted.toISOString().slice(0, 16)
 }
 
+type DeliveryFormErrors = Record<string, string>
+
+function phoneDigits(value: string) {
+  let digits = value.replace(/\D/g, '')
+  if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2)
+  if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1)
+  return digits
+}
+
+function parseAmount(value: string) {
+  const trimmed = value.trim()
+  return trimmed ? Number(trimmed) : null
+}
+
+function FieldError({ message }: { message?: string }) {
+  return message ? <small className="field-error" role="alert">{message}</small> : null
+}
+
 function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClose: () => void }) {
   const { dispatch } = useOperations()
   const editing = Boolean(delivery)
@@ -87,6 +105,8 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
   const [vehicle, setVehicle] = useState<VehicleType | 'Any'>(delivery?.vehicleRequirement ?? 'Any')
   const [start, setStart] = useState(() => localInputValue(delivery ? new Date(delivery.scheduledStart) : new Date(Date.now() + 60 * 60_000)))
   const [end, setEnd] = useState(() => localInputValue(delivery ? new Date(delivery.scheduledEnd) : new Date(Date.now() + 3 * 60 * 60_000)))
+  const [errors, setErrors] = useState<DeliveryFormErrors>({})
+  const errorSummaryRef = useRef<HTMLDivElement>(null)
   const [instructions, setInstructions] = useState(
     delivery?.specialInstructions && delivery.specialInstructions !== 'No special instructions'
       ? delivery.specialInstructions
@@ -258,9 +278,83 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
     }
   }
 
+  function validateForm() {
+    const next: DeliveryFormErrors = {}
+    const pickupText = pickup.trim()
+    const dropText = drop.trim()
+    if (!pickupText) next.pickup = 'Enter the pickup area.'
+    else if (!pickupLocation) next.pickup = 'Select a verified pickup location from the suggestions or map.'
+    if (!dropText) next.drop = 'Enter the drop area.'
+    else if (!dropLocation) next.drop = 'Select a verified drop location from the suggestions or map.'
+    if (pickupText && dropText && pickupText.toLowerCase() === dropText.toLowerCase()) {
+      next.drop = 'Drop area must be different from the pickup area.'
+    }
+
+    const weightValue = Number(weight)
+    if (!weight.trim() || !Number.isFinite(weightValue) || weightValue <= 0 || weightValue > 100) {
+      next.weight = 'Enter a weight between 0.1 and 100 kg.'
+    }
+
+    const itemCountValue = Number(itemCount)
+    if (!itemCount.trim() || !Number.isInteger(itemCountValue) || itemCountValue < 1 || itemCountValue > 99) {
+      next.itemCount = 'Enter a whole number between 1 and 99.'
+    }
+
+    if (customerName.trim().length > 80) next.customerName = 'Customer name must be 80 characters or fewer.'
+    const phone = phoneDigits(customerPhone)
+    if (customerPhone.trim() && !/^[6-9]\d{9}$/.test(phone)) {
+      next.customerPhone = 'Enter a valid 10-digit Indian mobile number starting with 6–9.'
+    }
+
+    const order = parseAmount(orderValue)
+    if (orderValue.trim() && (order === null || !Number.isFinite(order) || order < 0 || order > 10_000_000)) {
+      next.orderValue = 'Enter a valid order value up to ₹1,00,00,000.'
+    }
+    if (paymentMode === 'UPI' && (order === null || !Number.isFinite(order) || order <= 0)) {
+      next.orderValue = 'Enter the order value so the partner QR can collect the UPI payment.'
+    }
+
+    const collect = parseAmount(collectAmount)
+    if (collectAmount.trim() && (collect === null || !Number.isFinite(collect) || collect <= 0 || collect > 10_000_000)) {
+      next.collectAmount = 'Enter a valid cash amount up to ₹1,00,00,000.'
+    }
+    if (paymentMode === 'Cash on delivery' && collect === null && order === null) {
+      next.collectAmount = 'Enter the cash amount the partner must collect.'
+    }
+    if (collect !== null && order !== null && collect > order) {
+      next.collectAmount = 'The COD amount cannot be more than the order value.'
+    }
+
+    const payout = parseAmount(earnings)
+    if (earnings.trim() && (payout === null || !Number.isFinite(payout) || payout < 0 || payout > 100_000)) {
+      next.earnings = 'Enter a partner payout between ₹0 and ₹1,00,000.'
+    }
+
+    const startsAt = new Date(start).getTime()
+    const endsAt = new Date(end).getTime()
+    if (!start) next.start = 'Choose the delivery window start.'
+    else if (!Number.isFinite(startsAt)) next.start = 'Choose a valid delivery window start.'
+    if (!end) next.end = 'Choose the delivery window end.'
+    else if (!Number.isFinite(endsAt)) next.end = 'Choose a valid delivery window end.'
+    else if (Number.isFinite(startsAt) && endsAt <= startsAt) next.end = 'The delivery window end must be after the start.'
+
+    setErrors(next)
+    if (Object.keys(next).length) {
+      window.requestAnimationFrame(() => {
+        const field = document.querySelector<HTMLElement>(`[data-delivery-field="${Object.keys(next)[0]}"]`)
+        if (field) field.focus()
+        else errorSummaryRef.current?.focus()
+      })
+      return false
+    }
+    return true
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!pickupLocation || !dropLocation) return
+    if (!validateForm()) return
+    const order = parseAmount(orderValue)
+    const collect = parseAmount(collectAmount)
     const details = {
       pickup,
       drop,
@@ -275,11 +369,11 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
       category,
       itemCount: Number(itemCount),
       paymentMode,
-      earnings: earnings.trim() ? Number(earnings) : null,
+      earnings: parseAmount(earnings),
       customerName: customerName.trim() || undefined,
-      customerPhone: customerPhone.trim() || undefined,
-      orderValue: orderValue.trim() ? Number(orderValue) : null,
-      collectAmount: collectAmount.trim() ? Number(collectAmount) : null,
+      customerPhone: phoneDigits(customerPhone) || undefined,
+      orderValue: order,
+      collectAmount: paymentMode === 'Cash on delivery' ? collect ?? order : null,
     }
     if (delivery) {
       dispatch({ type: 'delivery.update', deliveryId: delivery.id, ...details })
@@ -289,23 +383,25 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
     onClose()
   }
 
-  const locationsReady = Boolean(pickupLocation && dropLocation)
   const activeLocation = locationMode === 'pickup' ? pickupLocation : dropLocation
   const activeAddress = locationMode === 'pickup' ? pickup : drop
   const lookupMessage = (label: string, state: LocationLookup) => state === 'searching' ? `Finding ${label.toLowerCase()}…` : state === 'choose' ? `Select a matching ${label.toLowerCase()} location.` : state === 'invalid' ? `Enter a valid ${label.toLowerCase()} location.` : state === 'error' ? `Could not verify the ${label.toLowerCase()} location. Try again.` : state === 'found' ? `${label} verified` : `Select a ${label.toLowerCase()} location.`
 
   return <Dialog title={editing ? `Edit delivery ${delivery?.id}` : 'Create a delivery'} onClose={onClose}>
-    <form className="dialog-form" onSubmit={submit}>
+    <form className="dialog-form" onSubmit={submit} noValidate>
       <p className="dialog-description">{editing
         ? 'Updates the shared delivery details. If an offer is already published, the pickup, drop, customer, package, schedule, and payout are updated in delivery_app before partner acceptance.'
         : 'Creates the job in the console. Assigning it publishes an offer to the linked partner app in Firestore; no customer is contacted.'}</p>
+      {Object.keys(errors).length > 0 && <div className="admin-form-error delivery-form-summary" role="alert" tabIndex={-1} ref={errorSummaryRef}><Icon name="alert" size={15} /><span>Check the highlighted fields. {Object.values(errors)[0]}</span></div>}
       <div className="form-grid two-columns">
-        <div className="field-label location-field" ref={pickupFieldRef}>
+        <div className={`field-label location-field ${errors.pickup ? 'has-error' : ''}`} ref={pickupFieldRef}>
           <label htmlFor="delivery-pickup-area">Pickup area</label>
           <div className="location-input-wrap">
             <input
               id="delivery-pickup-area"
               autoFocus
+              data-delivery-field="pickup"
+              aria-invalid={Boolean(errors.pickup)}
               value={pickup}
               onChange={(event) => changeLocationText('pickup', event.target.value)}
               onFocus={() => { if (pickupLookup === 'choose' && pickupResultsRef.current.length) setPickupSuggestions(pickupResultsRef.current) }}
@@ -331,12 +427,15 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
             </div>}
           </div>
           <small className={`location-validation location-${pickupLookup}`}>{lookupMessage('Pickup', pickupLookup)}</small>
+          <FieldError message={errors.pickup} />
         </div>
-        <div className="field-label location-field" ref={dropFieldRef}>
+        <div className={`field-label location-field ${errors.drop ? 'has-error' : ''}`} ref={dropFieldRef}>
           <label htmlFor="delivery-drop-area">Drop area</label>
           <div className="location-input-wrap">
             <input
               id="delivery-drop-area"
+              data-delivery-field="drop"
+              aria-invalid={Boolean(errors.drop)}
               value={drop}
               onChange={(event) => changeLocationText('drop', event.target.value)}
               onFocus={() => { if (dropLookup === 'choose' && dropResultsRef.current.length) setDropSuggestions(dropResultsRef.current) }}
@@ -362,6 +461,7 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
             </div>}
           </div>
           <small className={`location-validation location-${dropLookup}`}>{lookupMessage('Drop', dropLookup)}</small>
+          <FieldError message={errors.drop} />
         </div>
         <div className="delivery-location-picker span-two">
           <div className="location-picker-header"><div><strong>Stop locations</strong><span>Choose a stop, then drag the map, scroll to zoom, and click to place the pin. You can also drag the pin.</span></div></div>
@@ -391,20 +491,20 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
         </div>
         <label className="field-label">Category<select value={category} onChange={(event) => setCategory(event.target.value as Delivery['category'])}><option>Grocery</option><option>Restaurant</option></select></label>
         <label className="field-label">Package size<select value={packageSize} onChange={(event) => setPackageSize(event.target.value as PackageSize)}><option>Small</option><option>Medium</option><option>Large</option><option>Extra large</option></select></label>
-        <label className="field-label">Estimated weight (kg)<input type="number" min="0.1" max="100" step="0.1" value={weight} onChange={(event) => setWeight(event.target.value)} required /></label>
-        <label className="field-label">Item count<input type="number" min="1" max="99" step="1" value={itemCount} onChange={(event) => setItemCount(event.target.value)} required /></label>
-        <label className="field-label">Payment mode<select value={paymentMode} onChange={(event) => setPaymentMode(event.target.value as Delivery['paymentMode'])}><option>Prepaid</option><option>Cash on delivery</option></select></label>
-        <label className="field-label">Customer name<input value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="Name shared with the partner" /></label>
-        <label className="field-label">Customer phone<input inputMode="tel" value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} placeholder="10-digit contact number" /></label>
-        <label className="field-label">Order value (₹)<input type="number" min="0" step="1" value={orderValue} onChange={(event) => setOrderValue(event.target.value)} placeholder="e.g. 450" /></label>
-        <label className="field-label">COD amount to collect (₹)<input type="number" min="0" step="1" value={collectAmount} onChange={(event) => setCollectAmount(event.target.value)} placeholder="Leave blank for prepaid" /></label>
-        <label className="field-label">Partner payout (₹)<input type="number" min="0" step="1" value={earnings} onChange={(event) => setEarnings(event.target.value)} placeholder={suggestedEarnings ? `Suggested ₹${suggestedEarnings}` : 'e.g. 95'} /></label>
+        <label className={`field-label ${errors.weight ? 'has-error' : ''}`}>Estimated weight (kg)<input type="number" min="0.1" max="100" step="0.1" data-delivery-field="weight" aria-invalid={Boolean(errors.weight)} value={weight} onChange={(event) => setWeight(event.target.value)} required /><FieldError message={errors.weight} /></label>
+        <label className={`field-label ${errors.itemCount ? 'has-error' : ''}`}>Item count<input type="number" min="1" max="99" step="1" data-delivery-field="itemCount" aria-invalid={Boolean(errors.itemCount)} value={itemCount} onChange={(event) => setItemCount(event.target.value)} required /><FieldError message={errors.itemCount} /></label>
+        <label className={`field-label ${errors.paymentMode ? 'has-error' : ''}`}>Payment mode<select data-delivery-field="paymentMode" value={paymentMode} onChange={(event) => setPaymentMode(event.target.value as Delivery['paymentMode'])}><option>Prepaid</option><option>Cash on delivery</option><option>UPI</option></select><small className="field-help">UPI shows a payment QR in the partner app. Cash on delivery shows the amount to collect.</small><FieldError message={errors.paymentMode} /></label>
+        <label className={`field-label ${errors.customerName ? 'has-error' : ''}`}>Customer name<input data-delivery-field="customerName" maxLength={80} value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="Name shared with the partner" /><FieldError message={errors.customerName} /></label>
+        <label className={`field-label ${errors.customerPhone ? 'has-error' : ''}`}>Customer phone<input inputMode="tel" data-delivery-field="customerPhone" aria-invalid={Boolean(errors.customerPhone)} value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} placeholder="10-digit mobile number" /><FieldError message={errors.customerPhone} /></label>
+        <label className={`field-label ${errors.orderValue ? 'has-error' : ''}`}>Order value (₹)<input type="number" min="0" step="1" data-delivery-field="orderValue" aria-invalid={Boolean(errors.orderValue)} value={orderValue} onChange={(event) => setOrderValue(event.target.value)} placeholder={paymentMode === 'UPI' ? 'Required for the partner QR' : 'e.g. 450'} /><FieldError message={errors.orderValue} /></label>
+        <label className={`field-label ${errors.collectAmount ? 'has-error' : ''}`}>COD amount to collect (₹)<input type="number" min="0" step="1" data-delivery-field="collectAmount" aria-invalid={Boolean(errors.collectAmount)} value={collectAmount} onChange={(event) => setCollectAmount(event.target.value)} placeholder="Leave blank to use the order value" disabled={paymentMode !== 'Cash on delivery'} /><FieldError message={errors.collectAmount} /></label>
+        <label className={`field-label ${errors.earnings ? 'has-error' : ''}`}>Partner payout (₹)<input type="number" min="0" step="1" data-delivery-field="earnings" aria-invalid={Boolean(errors.earnings)} value={earnings} onChange={(event) => setEarnings(event.target.value)} placeholder={suggestedEarnings ? `Suggested ₹${suggestedEarnings}` : 'e.g. 95'} /><FieldError message={errors.earnings} /></label>
         <label className="field-label">Vehicle requirement<select value={vehicle} onChange={(event) => setVehicle(event.target.value as VehicleType | 'Any')}><option>Any</option><option>Bike</option><option>Scooter</option><option>Van</option><option>Bicycle</option><option>On foot</option></select></label>
-        <label className="field-label">Pickup / delivery window start<input type="datetime-local" value={start} onChange={(event) => setStart(event.target.value)} required /></label>
-        <label className="field-label">Delivery window end<input type="datetime-local" value={end} onChange={(event) => setEnd(event.target.value)} required /></label>
+        <label className={`field-label ${errors.start ? 'has-error' : ''}`}>Pickup / delivery window start<input type="datetime-local" data-delivery-field="start" aria-invalid={Boolean(errors.start)} value={start} onChange={(event) => setStart(event.target.value)} required /><FieldError message={errors.start} /></label>
+        <label className={`field-label ${errors.end ? 'has-error' : ''}`}>Delivery window end<input type="datetime-local" data-delivery-field="end" aria-invalid={Boolean(errors.end)} value={end} onChange={(event) => setEnd(event.target.value)} required /><FieldError message={errors.end} /></label>
         <label className="field-label span-two">Special instructions<textarea rows={2} maxLength={180} value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Optional handling note" /></label>
       </div>
-  <div className="dialog-actions"><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" disabled={!locationsReady}><Icon name={editing ? 'edit' : 'plus'} size={15} />{editing ? 'Save changes' : 'Create delivery'}</Button></div>
+  <div className="dialog-actions"><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary"><Icon name={editing ? 'edit' : 'plus'} size={15} />{editing ? 'Save changes' : 'Create delivery'}</Button></div>
     </form>
   </Dialog>
 }

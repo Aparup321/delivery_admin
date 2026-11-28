@@ -117,6 +117,28 @@ function requireValue(value: string, label: string) {
   if (!value.trim()) throw new Error(`${label} is required.`)
 }
 
+function validateDeliveryPayment(
+  paymentMode: Delivery['paymentMode'],
+  orderValue: number | null | undefined,
+  collectAmount: number | null | undefined,
+) {
+  if (orderValue != null && (!Number.isFinite(orderValue) || orderValue < 0)) {
+    throw new Error('Order value must be a positive amount.')
+  }
+  if (collectAmount != null && (!Number.isFinite(collectAmount) || collectAmount < 0)) {
+    throw new Error('Collect amount must be a positive amount.')
+  }
+  if (paymentMode === 'UPI' && (orderValue == null || orderValue <= 0)) {
+    throw new Error('UPI payment requires an order value so the partner QR can collect it.')
+  }
+  if (paymentMode === 'Cash on delivery' && collectAmount == null && orderValue == null) {
+    throw new Error('Cash on delivery requires the amount the partner must collect.')
+  }
+  if (collectAmount != null && orderValue != null && collectAmount > orderValue) {
+    throw new Error('The cash amount to collect cannot be more than the order value.')
+  }
+}
+
 function findDelivery(data: OperationsState, id: string) {
   const delivery = data.deliveries.find((item) => item.id === id)
   if (!delivery) throw new Error(`Delivery ${id} could not be found.`)
@@ -745,7 +767,7 @@ function notifyNewTickets(data: OperationsState, previousTicketIds: Set<string>,
   for (const ticket of data.partnerAppTickets) {
     if (previousTicketIds.has(ticket.id)) continue
     const partner = data.partners.find((item) => item.partnerAppUid === ticket.partnerUid)
-    const path = partner ? `/admin/partners/${partner.id}` : '/admin/partners?view=app'
+    const path = `/admin/support?ticket=${encodeURIComponent(ticket.id)}`
     notify(data, 'Partner Support Ticket', `New support ticket: ${ticket.subject}`, `${partner?.name ?? ticket.partnerUid}: ${ticket.message}`, path, ticket.id, at)
   }
 }
@@ -963,8 +985,7 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       if (action.itemCount != null && (!Number.isInteger(action.itemCount) || action.itemCount < 1 || action.itemCount > 99)) throw new Error('Item count must be between 1 and 99.')
       const customerPhone = (action.customerPhone ?? '').replace(/\D/g, '')
       if (customerPhone && customerPhone.length < 10) throw new Error('Customer phone must have at least 10 digits.')
-      if (action.orderValue != null && (!Number.isFinite(action.orderValue) || action.orderValue < 0)) throw new Error('Order value must be a positive amount.')
-      if (action.collectAmount != null && (!Number.isFinite(action.collectAmount) || action.collectAmount < 0)) throw new Error('COD amount must be a positive amount.')
+      validateDeliveryPayment(action.paymentMode ?? 'Prepaid', action.orderValue, action.collectAmount)
       const numbers = data.deliveries.map((item) => Number(item.id.replace(/\D/g, ''))).filter(Number.isFinite)
       const id = `DLV-${Math.max(1048, ...numbers) + 1}`
       const starts = new Date(action.scheduledStart)
@@ -989,10 +1010,9 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
         customerPhone: customerPhone || undefined,
         orderValue: action.orderValue ?? null,
         collectAmount:
-          action.collectAmount ??
-          (action.paymentMode === 'Cash on delivery'
-            ? action.orderValue ?? null
-            : null),
+          action.paymentMode === 'Cash on delivery'
+            ? action.collectAmount ?? action.orderValue ?? null
+            : null,
       }
       data.deliveries.unshift(delivery)
       audit(data, 'Delivery created', 'Delivery', id, '—', 'Unassigned', 'Created as a local delivery record.', at)
@@ -1033,8 +1053,7 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       if (action.itemCount != null && (!Number.isInteger(action.itemCount) || action.itemCount < 1 || action.itemCount > 99)) throw new Error('Item count must be between 1 and 99.')
       const customerPhone = (action.customerPhone ?? '').replace(/\D/g, '')
       if (customerPhone && customerPhone.length < 10) throw new Error('Customer phone must have at least 10 digits.')
-      if (action.orderValue != null && (!Number.isFinite(action.orderValue) || action.orderValue < 0)) throw new Error('Order value must be a positive amount.')
-      if (action.collectAmount != null && (!Number.isFinite(action.collectAmount) || action.collectAmount < 0)) throw new Error('COD amount must be a positive amount.')
+      validateDeliveryPayment(action.paymentMode ?? 'Prepaid', action.orderValue, action.collectAmount)
       const starts = new Date(action.scheduledStart)
       const ends = new Date(action.scheduledEnd)
       if (!Number.isFinite(starts.getTime()) || !Number.isFinite(ends.getTime()) || ends <= starts) throw new Error('Choose a valid delivery window.')
@@ -1064,8 +1083,9 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       delivery.customerPhone = customerPhone || undefined
       delivery.orderValue = action.orderValue ?? null
       delivery.collectAmount =
-        action.collectAmount ??
-        (action.paymentMode === 'Cash on delivery' ? action.orderValue ?? null : null)
+        action.paymentMode === 'Cash on delivery'
+          ? action.collectAmount ?? action.orderValue ?? null
+          : null
 
       if (activeAssignment && assignedPartner?.partnerAppUid) {
         // The audit entry below triggers a targeted Firestore update; keep the
@@ -1487,14 +1507,18 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
     }
     case 'partnerApp.tickets': {
       if (!Array.isArray(action.tickets)) throw new Error('Partner support tickets were not valid.')
-      const previousTickets = JSON.stringify(data.partnerAppTickets)
-      const previousNotifications = JSON.stringify(data.notifications)
+      // `syncedAt` changes on every poll. Ignore it when comparing so an
+      // unchanged ticket list does not re-render an open ticket dialog.
+      const ticketKey = (tickets: OperationsState['partnerAppTickets']) => JSON.stringify(tickets, (field, value) => field === 'syncedAt' ? undefined : value)
+      const nextTickets = action.tickets.slice(0, 1000)
+      const message = `${nextTickets.length} support ticket${nextTickets.length === 1 ? '' : 's'} synced.`
+      if (ticketKey(data.partnerAppTickets) === ticketKey(nextTickets)) {
+        return { message, noChange: true }
+      }
       const previousTicketIds = new Set(data.partnerAppTickets.map((ticket) => ticket.id))
-      data.partnerAppTickets = action.tickets.slice(0, 1000)
+      data.partnerAppTickets = nextTickets
       notifyNewTickets(data, previousTicketIds, at)
-      const changed = previousTickets !== JSON.stringify(data.partnerAppTickets)
-        || previousNotifications !== JSON.stringify(data.notifications)
-      return { message: `${data.partnerAppTickets.length} support ticket${data.partnerAppTickets.length === 1 ? '' : 's'} synced.`, noChange: !changed }
+      return { message }
     }
     case 'partnerApp.presence': {
       if (!Array.isArray(action.presences)) throw new Error('Partner presence data was not valid.')

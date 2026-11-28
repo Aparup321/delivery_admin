@@ -96,7 +96,7 @@ export interface DeliveryAssignmentWrite {
   etaMinutes: number
   earnings: number
   itemCount: number
-  paymentMode: 'Prepaid' | 'Cash on delivery'
+  paymentMode: 'Prepaid' | 'Cash on delivery' | 'UPI'
   customerName: string | null
   customerPhone: string | null
   orderValue: number | null
@@ -189,7 +189,7 @@ export interface DeliveryDetailsWrite {
   etaMinutes: number
   earnings: number
   itemCount: number
-  paymentMode: 'Prepaid' | 'Cash on delivery'
+  paymentMode: 'Prepaid' | 'Cash on delivery' | 'UPI'
   customerName: string | null
   customerPhone: string | null
   orderValue: number | null
