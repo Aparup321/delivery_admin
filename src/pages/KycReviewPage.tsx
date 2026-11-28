@@ -13,6 +13,7 @@ import {
   type KycQueueItem,
 } from '../domain/kyc'
 import { Button, Dialog, EmptyState, formatDate, Icon, initials, Panel, StatusBadge } from '../components/ui'
+import { SecureDocumentLink } from '../components/SecureDocumentLink'
 import { beginFirebaseDataConnection } from '../auth/adminSession'
 import { liveServiceAreas } from '../domain/operations'
 import { readPartnerAppToken, syncPartnerAppDocuments, syncPartnerAppRecords, writePartnerDocumentReview } from '../services/partnerApp'
@@ -46,7 +47,7 @@ function partnerTextDetails(record: PartnerAppRecord | undefined, documents: Par
   }
   const number = (key: string) => {
     const file = documents?.files.find((item) => item.key === key)
-      ?? { key, fileName: null, documentNumber: null, downloadUrl: null, uploadedAt: null, review: null }
+      ?? { key, fileName: null, storagePath: null, documentNumber: null, downloadUrl: null, uploadedAt: null, review: null }
     return partnerDocumentNumber(file, record)
   }
   const dateOfBirth = field('dateOfBirth')

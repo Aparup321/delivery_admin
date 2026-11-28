@@ -7,7 +7,7 @@
  * before assigning. Neither value is a billing figure.
  */
 
-import { serviceAreaCoordinate } from './serviceAreas.ts'
+
 
 function haversineKm(
   a: { latitude: number; longitude: number },
@@ -32,10 +32,6 @@ export function coordinateDistanceKm(pickup: { latitude: number; longitude: numb
 }
 
 /** Distance between two service areas in km, floored at 1 km and rounded. */
-export function areaDistanceKm(pickup: string, drop: string): number {
-  const distance = haversineKm(serviceAreaCoordinate(pickup), serviceAreaCoordinate(drop))
-  return Math.max(1, Math.round(distance * 10) / 10)
-}
 
 /** Road-time estimate for a distance inside the city. */
 export function estimateEtaMinutes(distanceKm: number): number {

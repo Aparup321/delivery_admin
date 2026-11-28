@@ -414,8 +414,4 @@ export interface OperationsState {
 
 export type Permission = 'read' | 'assignment' | 'delivery-management' | 'partner-management' | 'document-review' | 'application-review' | 'settings' | 'admin'
 
-export interface Feedback {
-  id: number
-  kind: 'success' | 'error' | 'info'
-  message: string
-}
+

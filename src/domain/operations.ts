@@ -1,4 +1,4 @@
-import type { Delivery, DeliveryLocation, DeliveryStatus, OperationsState, Partner, PartnerAppRecord, PartnerDocument } from './model.ts'
+import type { Delivery, DeliveryLocation, OperationsState, Partner, PartnerAppRecord, PartnerDocument } from './model.ts'
 
 /**
  * Older delivery_app accounts may only have `status: active` and no
@@ -66,9 +66,7 @@ export function livePresenceState(record: PartnerAppRecord | undefined, now = Da
   return 'unknown'
 }
 
-export function isLivePartnerOnline(record: PartnerAppRecord | undefined, now = Date.now()) {
-  return livePresenceState(record, now) === 'online'
-}
+
 
 function coordinatesFromRecord(record: PartnerAppRecord | undefined, now: number): DeliveryLocation | null {
   if (!record) return null
@@ -259,6 +257,3 @@ export function getActiveAssignment(state: OperationsState, partnerId: string) {
   }) ?? null
 }
 
-export function getDeliveryStatus(delivery: Delivery): DeliveryStatus {
-  return delivery.status
-}

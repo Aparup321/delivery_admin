@@ -1472,7 +1472,6 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       data.partnerApp.lastError = null
       data.partnerApp.lastSyncAt = action.at
       data.partnerApp.lastConnectedAt = action.at
-      data.partnerApp.lastError = null
       autoLinkPartnerAppRecords(data)
       importApprovedPartnerAppRecords(data, at)
       syncLinkedPartnerProfile(data)

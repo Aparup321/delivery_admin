@@ -11,15 +11,6 @@ export function readPartnerAppToken() {
   }
 }
 
-export function storePartnerAppToken(token: string) {
-  try {
-    if (token.trim()) window.sessionStorage.setItem(TOKEN_KEY, token.trim())
-    else window.sessionStorage.removeItem(TOKEN_KEY)
-  } catch {
-    // The connection still works for this page view when session storage is unavailable.
-  }
-}
-
 export function clearPartnerAppToken() {
   try {
     window.sessionStorage.removeItem(TOKEN_KEY)
@@ -452,15 +443,6 @@ export function normalizePartnerAppRecords(payload: unknown, syncedAt: string, v
   for (const record of records) unique.set(record.id, record)
   const vehicles = vehicleFieldsById(vehiclesPayload)
   return [...unique.values()].map((record) => withVehicleFields(record, vehicles.get(record.id)))
-}
-
-export async function testPartnerAppConnection(config: PartnerAppConfig, token: string) {
-  const payload = await requestPartnerApp(config, token, 1)
-  const count = isRecord(payload) && Array.isArray(payload.documents)
-    ? payload.documents.length
-    : Array.isArray(payload) ? payload.length : undefined
-  if (count === 0) return 'Connection succeeded, but the collection returned 0 records. Check the partners collection name and Firestore read rules.'
-  return count ? `Connection succeeded. ${count} partner record${count === 1 ? '' : 's'} visible.` : 'Connection succeeded.'
 }
 
 export async function syncPartnerAppRecords(config: PartnerAppConfig, token: string) {

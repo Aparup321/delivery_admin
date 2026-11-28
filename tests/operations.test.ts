@@ -1519,14 +1519,15 @@ test('Firebase environment defaults seed an empty connector without overwriting 
     storageBucket: 'env.appspot.com', messagingSenderId: '123456789', appId: '1:123456789:web:env',
     firestoreDatabaseId: 'env-db', partnersCollection: 'env-partners',
   }
-  const empty: PartnerAppConfig = { mode: 'firestore', projectId: '', apiKey: '', databaseId: '(default)', partnersCollection: 'partners', endpointUrl: '', lastConnectedAt: null, lastSyncAt: null, lastError: null }
+  const empty: PartnerAppConfig = { mode: 'firestore', projectId: '', apiKey: '', databaseId: '(default)', storageBucket: '', partnersCollection: 'partners', endpointUrl: '', lastConnectedAt: null, lastSyncAt: null, lastError: null }
   const seeded = applyFirebaseConnectionDefaults(empty, defaults)
   assert.equal(seeded.projectId, 'env-project')
   assert.equal(seeded.apiKey, 'env-key')
   assert.equal(seeded.databaseId, 'env-db')
+  assert.equal(seeded.storageBucket, 'env.appspot.com')
   assert.equal(seeded.partnersCollection, 'env-partners')
 
-  const saved: PartnerAppConfig = { ...empty, projectId: 'saved-project', apiKey: 'saved-key', databaseId: 'saved-db', partnersCollection: 'saved-partners' }
+  const saved: PartnerAppConfig = { ...empty, projectId: 'saved-project', apiKey: 'saved-key', databaseId: 'saved-db', storageBucket: 'saved.appspot.com', partnersCollection: 'saved-partners' }
   assert.deepEqual(applyFirebaseConnectionDefaults(saved, defaults), saved)
 
   const endpoint: PartnerAppConfig = { ...empty, mode: 'endpoint', endpointUrl: 'https://example.com/partners' }
@@ -2252,6 +2253,46 @@ test('delivery activity date keys use the local calendar day', () => {
   assert.equal(localDateKey(noon.toISOString()), '2026-11-28')
   assert.equal(localDateKey(''), '')
   assert.equal(localDateKey('not-a-date'), '')
+})
+
+test('presence and ticket no-ops do not create a new state frame', () => {
+  const frame = frameWithDemo()
+  frame.data.partnerAppRecords = [{
+    id: 'noop-presence', partnerId: null, name: 'Noop Partner', phone: null, email: null,
+    vehicle: 'Bike', status: 'active', applicationStatus: 'approved', isOnline: true,
+    serviceAreas: [], updatedAt: '2026-11-28T08:00:00.000Z',
+    fields: { isOnline: 'true', availability: 'Available' }, syncedAt: '2026-11-28T08:00:00.000Z',
+  }]
+  const presence = { id: 'noop-presence', isOnline: true, fields: { isOnline: 'true', availability: 'Available' } }
+  const beforePresence = frame.sequence
+  const firstPresence = apply(frame, { type: 'partnerApp.presence', presences: [presence], at: '2026-11-28T08:01:00.000Z', complete: true })
+  const secondPresence = apply(firstPresence, { type: 'partnerApp.presence', presences: [presence], at: '2026-11-28T08:02:00.000Z', complete: true })
+  assert.equal(firstPresence.sequence, beforePresence)
+  assert.equal(secondPresence.sequence, beforePresence)
+
+  frame.data.partnerAppTickets = [{
+    id: 'ticket-noop', partnerUid: 'noop-presence', subject: 'Existing ticket', message: 'No change in this poll.',
+    status: 'Open', createdAt: '2026-11-28T08:00:00.000Z', updatedAt: null, syncedAt: '2026-11-28T08:00:00.000Z',
+  }]
+  const beforeTickets = frame.sequence
+  const tickets = apply(frame, { type: 'partnerApp.tickets', tickets: frame.data.partnerAppTickets, at: '2026-11-28T08:03:00.000Z' })
+  assert.equal(tickets.sequence, beforeTickets)
+})
+
+test('history pruning removes only activity older than the cutoff and records an audit event', () => {
+  const frame = identifyMainAdmin(frameWithDemo())
+  const oldEvent = {
+    ...frame.data.auditLogs[0],
+    id: 'EVT-OLD-HISTORY',
+    eventType: 'Settings modified' as const,
+    timestamp: '2020-01-01T00:00:00.000Z',
+  }
+  frame.data.auditLogs.push(oldEvent)
+  const cutoff = new Date(Date.now() - 90 * 24 * 60 * 60_000).toISOString()
+  const pruned = apply(frame, { type: 'history.prune', before: cutoff, at: new Date().toISOString() })
+  expectSuccess(pruned)
+  assert.equal(pruned.data.auditLogs.some((event) => event.id === oldEvent.id), false)
+  assert.ok(pruned.data.auditLogs.some((event) => event.eventType === 'History archived'))
 })
 
 test('security helpers block external JavaScript links and CSV formula injection', () => {

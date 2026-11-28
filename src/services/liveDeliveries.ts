@@ -1,6 +1,7 @@
 import type { PartnerAppConfig } from '../domain/model.ts'
 import {
   decodeFirestoreFields,
+  fetchWithTimeout,
   isRecord,
   PartnerAppRequestError,
   readPartnerAppToken,
@@ -269,7 +270,7 @@ export async function fetchLiveDeliveries(
 
   let response: Response
   try {
-    response = await fetch(url, { headers, cache: 'no-store' })
+    response = await fetchWithTimeout(url, { headers, cache: 'no-store' }, 'Live delivery request timed out after 20 seconds.')
   } catch (error) {
     throw new PartnerAppRequestError(
       `Could not reach delivery_app's delivery records.${error instanceof Error ? ` (${error.message})` : ''}`,
