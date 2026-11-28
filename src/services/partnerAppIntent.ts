@@ -70,6 +70,7 @@ export type PartnerAppWriteIntent =
     paymentMode: 'Prepaid' | 'Cash on delivery' | 'UPI'
     customerName: string | null
     customerPhone: string | null
+    customerUid?: string | null
     orderValue: number | null
     collectAmount: number | null
     note: string | null
@@ -100,6 +101,7 @@ export type PartnerAppWriteIntent =
     paymentMode: 'Prepaid' | 'Cash on delivery' | 'UPI'
     customerName: string | null
     customerPhone: string | null
+    customerUid?: string | null
     orderValue: number | null
     collectAmount: number | null
     note: string | null
@@ -258,6 +260,7 @@ export function buildPartnerAppWriteIntent(data: OperationsState, log: AuditLogE
       paymentMode: delivery.paymentMode ?? 'Prepaid',
       customerName: delivery.customerName?.trim() || null,
       customerPhone: delivery.customerPhone?.trim() || null,
+      customerUid: delivery.customerUid?.trim() || null,
       orderValue: delivery.orderValue ?? null,
       collectAmount: delivery.collectAmount ?? null,
       note: instructions && instructions !== 'No special instructions' ? instructions : null,
@@ -310,6 +313,7 @@ export function buildPartnerAppWriteIntent(data: OperationsState, log: AuditLogE
       paymentMode: delivery.paymentMode ?? 'Prepaid',
       customerName: delivery.customerName?.trim() || null,
       customerPhone: delivery.customerPhone?.trim() || null,
+      customerUid: delivery.customerUid?.trim() || null,
       orderValue: delivery.orderValue ?? null,
       collectAmount: delivery.collectAmount ?? null,
       note: instructions && instructions !== 'No special instructions' ? instructions : null,

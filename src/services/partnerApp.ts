@@ -359,6 +359,7 @@ function toPartnerAppRecord(fields: Record<string, unknown>, id: string, updated
     applicationStatus: asString(pick(fields, ['applicationStatus', 'application_status'])),
     isOnline,
     serviceAreas: asStringArray(pick(fields, ['serviceAreas', 'serviceArea', 'areas', 'zones'])),
+    upiId: asString(pick(fields, ['upiId'])),
     updatedAt: updatedAt ?? asString(pick(fields, ['updatedAt', 'updated_at', 'lastActive', 'lastSeen', 'modifiedAt'])),
     fields: flattenFields(fields),
     syncedAt,
@@ -469,6 +470,7 @@ function decodeTicketDocument(document: unknown, syncedAt: string): PartnerAppTi
     subject: fields.subject,
     message: fields.message,
     status: typeof fields.status === 'string' ? fields.status : 'Open',
+    priority: fields.priority === 'High' ? 'High' : fields.priority === 'Normal' ? 'Normal' : undefined,
     createdAt: typeof fields.createdAt === 'string' ? fields.createdAt : syncedAt,
     updatedAt: typeof fields.updatedAt === 'string' ? fields.updatedAt : null,
     syncedAt,
@@ -676,8 +678,10 @@ function encodeFirestoreValue(value: unknown): unknown {
   return { nullValue: null }
 }
 
-export async function updateSupportTicketStatus(config: PartnerAppConfig, token: string, ticketId: string, status: string) {
-  await patchFirestoreDocument(config, token, 'support_tickets', ticketId, { status, updatedAt: new Date().toISOString() }, ['status', 'updatedAt'])
+export async function updateSupportTicketStatus(config: PartnerAppConfig, token: string, ticketId: string, status: string, message?: string) {
+  const fields: Record<string, unknown> = { status, updatedAt: new Date().toISOString() }
+  if (message !== undefined) fields.message = message
+  await patchFirestoreDocument(config, token, 'support_tickets', ticketId, fields, Object.keys(fields))
 }
 
 /** Withdrawal requests are created together with a matching support ticket. */
@@ -695,15 +699,18 @@ export async function updateWithdrawalPaymentStatus(
   token: string,
   paymentId: string,
   status: 'processing' | 'paid' | 'rejected',
+  note?: string,
 ) {
   try {
+    const fields: Record<string, unknown> = { status, updatedAt: new Date().toISOString() }
+    if (note !== undefined) fields.note = note.trim() || null
     await patchFirestoreDocument(
       config,
       token,
       'payments',
       paymentId,
-      { status, updatedAt: new Date().toISOString() },
-      ['status', 'updatedAt'],
+      fields,
+      Object.keys(fields),
       true,
     )
     return true

@@ -254,8 +254,8 @@ a { color: inherit; }
 .status-pending .status-dot, .status-awaiting-response .status-dot, .status-unassigned .status-dot { background: #d28b24; }
 .status-kyc-pending { color: #5b4b7a; background: #f2eefb; border-color: #e5dcf7; }
 .status-kyc-pending .status-dot { background: #8b6ac7; }
-.status-delayed, .status-rejected, .status-expired, .status-suspended, .status-cancelled, .status-timed-out, .status-ineligible { color: #a43d49; background: #fff0f1; border-color: #f3dfe1; }
-.status-delayed .status-dot, .status-rejected .status-dot, .status-expired .status-dot, .status-suspended .status-dot, .status-cancelled .status-dot, .status-timed-out .status-dot, .status-ineligible .status-dot { background: #c84c58; }
+.status-delayed, .status-rejected, .status-expired, .status-suspended, .status-cancelled, .status-timed-out, .status-ineligible, .status-high-priority { color: #a43d49; background: #fff0f1; border-color: #f3dfe1; }
+.status-delayed .status-dot, .status-rejected .status-dot, .status-expired .status-dot, .status-suspended .status-dot, .status-cancelled .status-dot, .status-timed-out .status-dot, .status-ineligible .status-dot, .status-high-priority .status-dot { background: #c84c58; }
 .status-offline, .status-released, .status-missing { color: #706b78; background: #f1f0f3; border-color: #e8e6eb; }
 .status-restricted, .status-attention-required { color: #a43d49; background: #fff0f1; border-color: #f3dfe1; }
 .status-incomplete { color: #98620f; background: #fff5e4; border-color: #f1e5d2; }
@@ -1164,7 +1164,7 @@ a { color: inherit; }
 .partner-app-notice.error { color: #a43d49; background: #fff0f1; border: 1px solid #f3dfe1; }
 .partner-app-notice.success { color: #207652; background: #edf7f1; border: 1px solid #dcefe3; }
 .partner-app-notice.info { color: #5a4a7a; background: #f6f2fc; border: 1px solid #ece2f9; }
-.app-data-table { min-width: 1050px; }
+.app-data-table { min-width: 1160px; }
 .app-record-detail { display: grid; gap: 13px; padding: 15px 18px 17px; }
 .app-record-head { display: flex; align-items: center; gap: 9px; }
 .app-record-head > div { display: grid; flex: 1; gap: 3px; }
@@ -1375,10 +1375,10 @@ a { color: inherit; }
   .chart-legend-inline .demo-caption { flex-basis: 100%; margin: 0; }
   .page-heading .demo-tag { display: none; }
   .data-table { font-size: 8px; }
-  .delivery-table { min-width: 870px; }
-  .delivery-table th:nth-child(4), .delivery-table td:nth-child(4), .delivery-table th:nth-child(8), .delivery-table td:nth-child(8), .delivery-table th:nth-child(9), .delivery-table td:nth-child(9) { display: none; }
-  .partner-table { min-width: 690px; }
-  .partner-table th:nth-child(3), .partner-table td:nth-child(3), .partner-table th:nth-child(6), .partner-table td:nth-child(6) { display: none; }
+  .delivery-table { min-width: 970px; }
+  .delivery-table th:nth-child(5), .delivery-table td:nth-child(5), .delivery-table th:nth-child(9), .delivery-table td:nth-child(9), .delivery-table th:nth-child(10), .delivery-table td:nth-child(10) { display: none; }
+  .partner-table { min-width: 760px; }
+  .partner-table th:nth-child(3), .partner-table td:nth-child(3), .partner-table th:nth-child(7), .partner-table td:nth-child(7) { display: none; }
   .audit-table { min-width: 690px; }
   .audit-table th:nth-child(2), .audit-table td:nth-child(2) { display: none; }
   .records-count .dot-separator, .records-count > span:last-child { display: none; }
@@ -1456,8 +1456,13 @@ a { color: inherit; }
 /* Production data surfaces */
 .support-table { min-width: 900px; }
 .support-ticket-cell { display: grid; gap: 3px; max-width: 420px; }
+.support-ticket-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .support-ticket-cell strong { color: #3f3949; font-size: 10px; }
 .support-ticket-cell small { overflow: hidden; color: #6b6573; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.support-ticket-high td { background: #fffafb; }
+.support-ticket-high td:first-child { box-shadow: inset 3px 0 #c84c58; }
+.payout-reject-inline { display: grid; gap: 8px; padding: 11px; background: #fff8f8; border: 1px solid #f0dfe1; border-radius: 6px; }
+.payment-cell { color: #494453; font-size: 9px; font-weight: 600; white-space: nowrap; }
 .live-document-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid #f2eff6; }
 .live-document-row:last-child { border-bottom: 0; }
 .live-document-main { display: flex; align-items: flex-start; gap: 7px; min-width: 0; }

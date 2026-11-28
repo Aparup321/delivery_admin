@@ -99,6 +99,8 @@ export interface DeliveryAssignmentWrite {
   paymentMode: 'Prepaid' | 'Cash on delivery' | 'UPI'
   customerName: string | null
   customerPhone: string | null
+  /** Customer Firebase Auth UID for delivery chat; omitted when not supplied. */
+  customerUid?: string | null
   orderValue: number | null
   collectAmount: number | null
   note: string | null
@@ -149,6 +151,7 @@ export async function writeDeliveryAssignment(write: DeliveryAssignmentWrite): P
       paymentMode: write.paymentMode,
       customerName: write.customerName,
       customerPhone: write.customerPhone,
+      ...(write.customerUid ? { customerUid: write.customerUid } : {}),
       customerPhoneMasked: write.customerPhone
         ? `+91 ••••• ${write.customerPhone.replace(/\D/g, '').slice(-4)}`
         : null,
@@ -192,6 +195,8 @@ export interface DeliveryDetailsWrite {
   paymentMode: 'Prepaid' | 'Cash on delivery' | 'UPI'
   customerName: string | null
   customerPhone: string | null
+  /** Customer Firebase Auth UID for delivery chat; omitted when not supplied. */
+  customerUid?: string | null
   orderValue: number | null
   collectAmount: number | null
   note: string | null
@@ -297,6 +302,7 @@ export async function writeDeliveryDetails(write: DeliveryDetailsWrite): Promise
     paymentMode: write.paymentMode,
     customerName: write.customerName,
     customerPhone: customerPhone || null,
+    ...(write.customerUid ? { customerUid: write.customerUid } : {}),
     customerPhoneMasked: customerPhone ? `+91 ••••• ${customerPhone.slice(-4)}` : null,
     orderValue: write.orderValue,
     collectAmount: write.collectAmount,

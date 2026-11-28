@@ -65,9 +65,10 @@ function partnerTextDetails(record: PartnerAppRecord | undefined, documents: Par
     ['Bank passbook number', number('passbook')],
     ['Vehicle model', field('vehicleModel', 'vehicle.model', 'model')],
     ['Vehicle colour', field('vehicleColour', 'vehicle.color', 'colour', 'color')],
-    ['Bank account holder', field('bank.accountHolder', 'accountHolder')],
-    ['Bank account number', field('bank.accountNumber', 'accountNumber')],
-    ['IFSC code', field('bank.ifsc', 'ifsc')],
+    ['Payout UPI', field('upiId')],
+    ['Legacy bank account holder', field('bank.accountHolder', 'accountHolder')],
+    ['Legacy bank account number', field('bank.accountNumber', 'accountNumber')],
+    ['Legacy IFSC code', field('bank.ifsc', 'ifsc')],
   ]
   return rows.filter((row): row is [string, string] => Boolean(row[1]))
 }
@@ -77,6 +78,7 @@ const structuredDetailKeys = new Set([
   'vehicleModel', 'vehicle.model', 'model', 'vehicleColour', 'vehicle.color', 'colour', 'color',
   'vehicleRegistrationNumber', 'vehicle.registrationNumber', 'registrationNumber',
   'vehicleLicenceNumber', 'vehicle.licenceNumber', 'licenceNumber', 'licenseNumber',
+  'upiId',
   'bank.accountHolder', 'accountHolder', 'bank.accountNumber', 'accountNumber', 'bank.ifsc', 'ifsc',
 ])
 
@@ -173,9 +175,10 @@ const detailFieldLabels: Record<string, string> = {
   pincode: 'PIN code',
   joinedOn: 'Joined on',
   rating: 'Rating',
-  'bank.accountHolder': 'Bank account holder',
-  'bank.accountNumber': 'Bank account number',
-  'bank.ifsc': 'IFSC code',
+  upiId: 'Payout UPI',
+  'bank.accountHolder': 'Legacy bank account holder',
+  'bank.accountNumber': 'Legacy bank account number',
+  'bank.ifsc': 'Legacy IFSC code',
   'adminSuspension.active': 'Account suspended',
   'adminSuspension.reason': 'Suspension reason',
   'adminSuspension.updatedBy': 'Suspended by',

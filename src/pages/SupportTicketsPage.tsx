@@ -11,6 +11,10 @@ function statusLabel(value: string | null | undefined) {
   return (value ?? '').trim().toLowerCase() === 'resolved' ? 'Resolved' : 'Open'
 }
 
+function isHighPriority(ticket: PartnerAppTicket) {
+  return ticket.priority === 'High'
+}
+
 export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: OperationsState; open: (path: string) => void; ticketFromUrl?: string }) {
   const { frame, dispatch } = useOperations()
   const [search, setSearch] = useState('')
@@ -21,6 +25,9 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
     : null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [payoutAction, setPayoutAction] = useState<'processing' | 'rejected' | null>(null)
+  const [rejectReason, setRejectReason] = useState('')
   const canManage = userCan(frame.data.user, 'partner-management')
   const firebaseConnected = hasFirebaseAdminSession()
   const [refreshing, setRefreshing] = useState(false)
@@ -31,6 +38,12 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
 
   useEffect(() => {
     selectedRef.current = selectedId
+  }, [selectedId])
+
+  useEffect(() => {
+    setPayoutAction(null)
+    setRejectReason('')
+    setNotice('')
   }, [selectedId])
 
   const refreshTickets = useCallback(async (force = false) => {
@@ -100,12 +113,19 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
     const query = search.trim().toLowerCase()
     return (!query || [ticket.id, ticket.subject, ticket.message, ticket.partnerUid].join(' ').toLowerCase().includes(query))
       && (status === 'All' || statusLabel(ticket.status) === status)
-  }).sort((left, right) => (right.createdAt ?? '').localeCompare(left.createdAt ?? '')), [data.partnerAppTickets, search, status])
+  }).sort((left, right) => Number(isHighPriority(right)) - Number(isHighPriority(left))
+    || (right.createdAt ?? '').localeCompare(left.createdAt ?? '')), [data.partnerAppTickets, search, status])
 
   const freshSelectedTicket = selectedId ? data.partnerAppTickets.find((ticket) => ticket.id === selectedId) : undefined
   if (freshSelectedTicket) selectedSnapshotRef.current = freshSelectedTicket
   const selectedTicket = freshSelectedTicket ?? (selectedId ? selectedSnapshotRef.current : undefined)
   const selectedPartner = selectedTicket ? partnerFor(selectedTicket) : undefined
+  const payoutUpi = selectedTicket
+    ? selectedPartner?.upiId?.trim()
+      || data.partnerAppRecords.find((record) => record.id === selectedTicket.partnerUid)?.upiId?.trim()
+      || data.partnerAppRecords.find((record) => record.id === selectedTicket.partnerUid)?.fields.upiId?.trim()
+      || ''
+    : ''
   const openCount = data.partnerAppTickets.filter((ticket) => statusLabel(ticket.status) === 'Open').length
 
   function partnerFor(ticket: PartnerAppTicket) {
@@ -115,18 +135,71 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
   function closeTicket() {
     selectedSnapshotRef.current = null
     setSelectedId(null)
+    setPayoutAction(null)
+    setRejectReason('')
+    setNotice('')
+    setError('')
+  }
+
+  async function updatePayout(ticket: PartnerAppTicket, status: 'processing' | 'rejected' | 'paid', reason = '') {
+    if (!canManage || !firebaseConnected) return
+    if (status === 'rejected' && reason.trim().length < 4) {
+      setError('Enter a short payout rejection reason (at least 4 characters).')
+      return
+    }
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const token = readPartnerAppToken()
+      const note = reason.trim()
+      const updated = await updateWithdrawalPaymentStatus(
+        data.partnerApp,
+        token,
+        ticket.id,
+        status,
+        status === 'rejected' ? note : undefined,
+      )
+      if (!updated) {
+        throw new Error('No linked withdrawal payment record was found. The ticket was left unchanged.')
+      }
+      if (status === 'processing') {
+        setNotice('Payout marked processing in the partner app. The ticket remains open.')
+        return
+      }
+      const nextMessage = status === 'rejected'
+        ? `${ticket.message}\n\nPayout rejected: ${note}`
+        : undefined
+      await updateSupportTicketStatus(data.partnerApp, token, ticket.id, 'Resolved', nextMessage)
+      dispatch({
+        type: 'partnerApp.ticket-status',
+        ticketId: ticket.id,
+        status: 'Resolved',
+        message: nextMessage,
+        at: new Date().toISOString(),
+      })
+      setPayoutAction(null)
+      setRejectReason('')
+      setNotice(status === 'rejected'
+        ? 'Payout rejected and the reason was added to the ticket.'
+        : 'Payout marked paid and the ticket was resolved.')
+    } catch (payoutError) {
+      setError(payoutError instanceof Error ? payoutError.message : 'Could not update the withdrawal payment.')
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function resolve(ticket: PartnerAppTicket) {
     if (!canManage || !firebaseConnected) return
+    if (isWithdrawalSupportTicket(ticket)) {
+      await updatePayout(ticket, 'paid')
+      return
+    }
     setBusy(true)
     setError('')
     try {
-      const token = readPartnerAppToken()
-      if (isWithdrawalSupportTicket(ticket)) {
-        await updateWithdrawalPaymentStatus(data.partnerApp, token, ticket.id, 'paid')
-      }
-      await updateSupportTicketStatus(data.partnerApp, token, ticket.id, 'Resolved')
+      await updateSupportTicketStatus(data.partnerApp, readPartnerAppToken(), ticket.id, 'Resolved')
       dispatch({ type: 'partnerApp.ticket-status', ticketId: ticket.id, status: 'Resolved', at: new Date().toISOString() })
     } catch (resolveError) {
       setError(resolveError instanceof Error ? resolveError.message : 'Could not resolve the support ticket.')
@@ -148,8 +221,8 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
       <div className="table-scroll"><table className="data-table support-table"><thead><tr><th>Ticket</th><th>Partner</th><th>Status</th><th>Raised</th><th>Actions</th></tr></thead><tbody>
         {tickets.map((ticket) => {
           const partner = partnerFor(ticket)
-          return <tr key={ticket.id}>
-            <td><span className="support-ticket-cell"><strong>{ticket.subject}</strong><small>{ticket.id} · {ticket.message}</small></span></td>
+          return <tr key={ticket.id} className={isHighPriority(ticket) ? 'support-ticket-high' : undefined}>
+            <td><span className="support-ticket-cell"><span className="support-ticket-title"><strong>{ticket.subject}</strong>{isHighPriority(ticket) && <StatusBadge status="High priority" />}</span><small>{ticket.id} · {ticket.message}</small></span></td>
             <td>{partner ? <button className="partner-cell partner-profile-button" onClick={() => open(`/admin/partners/${partner.id}`)}><span className="mini-avatar">{partner.name.split(' ').map((part) => part[0]).join('').replace('.', '')}</span><span><b>{partner.name}</b><small>{partner.id}</small></span></button> : <span className="muted-text">{ticket.partnerUid}</span>}</td>
             <td><StatusBadge status={statusLabel(ticket.status)} /></td>
             <td>{formatDate(ticket.createdAt, { month: 'short', day: 'numeric', year: 'numeric' })}</td>
@@ -164,18 +237,35 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
         <div className="application-review-summary details-summary">
           <div><span>Ticket</span><strong>{selectedTicket.id}</strong></div>
           <div><span>Status</span><strong>{statusLabel(selectedTicket.status)}</strong></div>
+          <div><span>Priority</span><strong>{isHighPriority(selectedTicket) ? <StatusBadge status="High priority" /> : 'Normal'}</strong></div>
           <div><span>Raised</span><strong>{formatDate(selectedTicket.createdAt)}</strong></div>
           <div><span>Partner</span><strong>{selectedPartner ? `${selectedPartner.id} · ${selectedPartner.name}` : selectedTicket.partnerUid}</strong></div>
+          {isWithdrawalSupportTicket(selectedTicket) && <div><span>Payout UPI</span><strong>{payoutUpi || 'Not synced'}</strong></div>}
         </div>
-        {isWithdrawalSupportTicket(selectedTicket) && <div className="notification-history-note"><Icon name="info" size={14} />This ticket is linked to a withdrawal request. Resolving it also marks the payout as paid in the partner app.</div>}
+        {isWithdrawalSupportTicket(selectedTicket) && <div className="notification-history-note"><Icon name="info" size={14} />This ticket is linked to a withdrawal request. Mark the payout processing, reject it with a reason, or mark it paid. Rejection adds the reason to this ticket.</div>}
+        {error && <div className="soft-notice error-notice" role="alert"><Icon name="alert" size={15} /><span>{error}</span></div>}
+        {notice && <div className="soft-notice"><Icon name="check-circle" size={15} /><span>{notice}</span></div>}
         <div className="audit-value-block"><span>Message</span><p>{selectedTicket.message}</p></div>
-        <div className="dialog-actions">
+        {isWithdrawalSupportTicket(selectedTicket) && payoutAction === 'rejected' && <div className="payout-reject-inline">
+          <label className="field-label">Payout rejection reason (required)<textarea rows={3} maxLength={240} value={rejectReason} onChange={(event) => setRejectReason(event.target.value)} placeholder="Why the payout cannot be sent, e.g. UPI ID does not match the partner name" /></label>
+          <div className="dialog-actions">
+            <Button onClick={() => { setPayoutAction(null); setRejectReason(''); setError('') }}>Cancel rejection</Button>
+            <Button variant="danger" disabled={!canManage || !firebaseConnected || busy || rejectReason.trim().length < 4} onClick={() => { void updatePayout(selectedTicket, 'rejected', rejectReason) }}>Reject payout</Button>
+          </div>
+        </div>}
+        {payoutAction !== 'rejected' && <div className="dialog-actions">
           <Button onClick={closeTicket}>Close</Button>
           {selectedPartner && <Button onClick={() => open(`/admin/partners/${selectedPartner.id}`)}><Icon name="partners" size={13} />Open partner</Button>}
-          {statusLabel(selectedTicket.status) === 'Open'
-            ? <Button variant="primary" disabled={!canManage || !firebaseConnected || busy} onClick={() => { void resolve(selectedTicket) }}>{isWithdrawalSupportTicket(selectedTicket) ? 'Resolve & mark payout paid' : 'Mark resolved'}</Button>
-            : isWithdrawalSupportTicket(selectedTicket) && <Button disabled={!canManage || !firebaseConnected || busy} onClick={() => { void resolve(selectedTicket) }}>Mark payout paid</Button>}
-        </div>
+          {isWithdrawalSupportTicket(selectedTicket)
+            ? <>
+              <Button variant="quiet" disabled={!canManage || !firebaseConnected || busy} onClick={() => { void updatePayout(selectedTicket, 'processing') }}>Mark processing</Button>
+              <Button variant="danger" disabled={!canManage || !firebaseConnected || busy} onClick={() => { setPayoutAction('rejected'); setRejectReason(''); setNotice('') }}>Reject payout</Button>
+              <Button variant="primary" disabled={!canManage || !firebaseConnected || busy} onClick={() => { void updatePayout(selectedTicket, 'paid') }}>{statusLabel(selectedTicket.status) === 'Open' ? 'Resolve & mark paid' : 'Mark payout paid'}</Button>
+            </>
+            : statusLabel(selectedTicket.status) === 'Open'
+              ? <Button variant="primary" disabled={!canManage || !firebaseConnected || busy} onClick={() => { void resolve(selectedTicket) }}>Mark resolved</Button>
+              : null}
+        </div>}
       </div>
     </Dialog>}
   </div>

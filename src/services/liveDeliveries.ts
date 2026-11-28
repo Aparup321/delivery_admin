@@ -64,6 +64,7 @@ export interface LiveDelivery {
   paymentMode: string
   customerName: string
   customerPhoneMasked: string
+  customerUid: string | null
   note: string | null
   dropOtp: string | null
   requestedAt: string | null
@@ -189,6 +190,7 @@ function normalizeLiveDelivery(document: unknown): LiveDelivery | null {
     paymentMode: asText(fields.paymentMode),
     customerName: asText(fields.customerName),
     customerPhoneMasked: asText(fields.customerPhoneMasked),
+    customerUid: asText(fields.customerUid) || null,
     note: asText(fields.note) || null,
     dropOtp: asText(fields.dropOtp) || null,
     requestedAt: asText(fields.requestedAt) || null,

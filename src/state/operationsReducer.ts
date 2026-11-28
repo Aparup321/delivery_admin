@@ -12,8 +12,8 @@ export interface AppFrame {
 }
 
 export type OperationAction =
-  | { type: 'delivery.create'; pickup: string; drop: string; pickupLocation?: Delivery['pickupLocation']; dropLocation?: Delivery['dropLocation']; packageSize: Delivery['packageSize']; weight: number; vehicle: Delivery['vehicleRequirement']; scheduledStart: string; scheduledEnd: string; instructions: string; category?: Delivery['category']; itemCount?: number; paymentMode?: Delivery['paymentMode']; earnings?: number | null; customerName?: string; customerPhone?: string; orderValue?: number | null; collectAmount?: number | null }
-  | { type: 'delivery.update'; deliveryId: string; pickup: string; drop: string; pickupLocation?: Delivery['pickupLocation']; dropLocation?: Delivery['dropLocation']; packageSize: Delivery['packageSize']; weight: number; vehicle: Delivery['vehicleRequirement']; scheduledStart: string; scheduledEnd: string; instructions: string; category?: Delivery['category']; itemCount?: number; paymentMode?: Delivery['paymentMode']; earnings?: number | null; customerName?: string; customerPhone?: string; orderValue?: number | null; collectAmount?: number | null }
+  | { type: 'delivery.create'; pickup: string; drop: string; pickupLocation?: Delivery['pickupLocation']; dropLocation?: Delivery['dropLocation']; packageSize: Delivery['packageSize']; weight: number; vehicle: Delivery['vehicleRequirement']; scheduledStart: string; scheduledEnd: string; instructions: string; category?: Delivery['category']; itemCount?: number; paymentMode?: Delivery['paymentMode']; earnings?: number | null; customerName?: string; customerPhone?: string; customerUid?: string; orderValue?: number | null; collectAmount?: number | null }
+  | { type: 'delivery.update'; deliveryId: string; pickup: string; drop: string; pickupLocation?: Delivery['pickupLocation']; dropLocation?: Delivery['dropLocation']; packageSize: Delivery['packageSize']; weight: number; vehicle: Delivery['vehicleRequirement']; scheduledStart: string; scheduledEnd: string; instructions: string; category?: Delivery['category']; itemCount?: number; paymentMode?: Delivery['paymentMode']; earnings?: number | null; customerName?: string; customerPhone?: string; customerUid?: string; orderValue?: number | null; collectAmount?: number | null }
   | { type: 'delivery.assign'; deliveryId: string; partnerId: string }
   | { type: 'delivery.unassign'; deliveryId: string; reason: string }
   | { type: 'delivery.advance'; deliveryId: string }
@@ -41,7 +41,7 @@ export type OperationAction =
   | { type: 'partnerApp.sync-result'; records: PartnerAppRecord[]; tickets?: PartnerAppTicket[]; documents?: PartnerAppDocument[]; at: string; silent?: boolean }
   | { type: 'partnerApp.tickets'; tickets: PartnerAppTicket[]; at: string }
   | { type: 'partnerApp.presence'; presences: PartnerPresence[]; at: string; complete?: boolean }
-  | { type: 'partnerApp.ticket-status'; ticketId: string; status: string; at: string }
+  | { type: 'partnerApp.ticket-status'; ticketId: string; status: string; message?: string; at: string }
   | { type: 'partnerApp.document-review'; uid: string; documentKey: string; review: PartnerDocumentReview; at: string }
   | { type: 'partnerApp.failed'; message: string }
   | { type: 'partnerApp.link'; recordId: string; partnerId: string }
@@ -261,6 +261,7 @@ function syncLinkedPartnerProfile(data: OperationsState) {
       ).replace(/\D/g, '')
       if (registration.length >= 4) partner.maskedRegistration = `WB-••-${registration.slice(-4)}`
     }
+    if (record.upiId?.trim()) partner.upiId = record.upiId.trim()
   }
 }
 
@@ -349,6 +350,7 @@ function importApprovedPartnerAppRecords(data: OperationsState, at: string) {
       suspensionDays: null,
       needsOperationalReview: false,
       partnerAppUid: record.id,
+      upiId: record.upiId?.trim() || null,
       source: 'delivery_app',
     }
     data.partners.unshift(partner)
@@ -444,6 +446,7 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
         category: order.category,
         itemCount: order.itemCount,
         paymentMode: order.paymentMode,
+        customerUid: order.customerUid?.trim() || undefined,
         partnerEarnings: order.earnings,
         liveStatus: order.rejected ? 'rejected' : order.nativeStatus,
         publicationStatus: 'Published',
@@ -505,6 +508,11 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
       }
       if (order.paymentMode && delivery.paymentMode !== order.paymentMode) {
         delivery.paymentMode = order.paymentMode
+        localChanged = true
+      }
+      const liveCustomerUid = order.customerUid?.trim()
+      if (liveCustomerUid && delivery.customerUid !== liveCustomerUid) {
+        delivery.customerUid = liveCustomerUid
         localChanged = true
       }
       if (order.earnings && delivery.partnerEarnings !== order.earnings) {
@@ -699,6 +707,7 @@ function approveApplication(data: OperationsState, application: PartnerApplicati
       suspensionDays: null,
       needsOperationalReview: false,
       partnerAppUid: application.partnerAppUid,
+      upiId: null,
     }
     data.partners.unshift(partner)
   }
@@ -985,6 +994,8 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       if (action.itemCount != null && (!Number.isInteger(action.itemCount) || action.itemCount < 1 || action.itemCount > 99)) throw new Error('Item count must be between 1 and 99.')
       const customerPhone = (action.customerPhone ?? '').replace(/\D/g, '')
       if (customerPhone && customerPhone.length < 10) throw new Error('Customer phone must have at least 10 digits.')
+      const customerUid = action.customerUid?.trim() || undefined
+      if (customerUid && (customerUid.length > 128 || /\s/.test(customerUid))) throw new Error('Customer app UID must be a single value up to 128 characters.')
       validateDeliveryPayment(action.paymentMode ?? 'Prepaid', action.orderValue, action.collectAmount)
       const numbers = data.deliveries.map((item) => Number(item.id.replace(/\D/g, ''))).filter(Number.isFinite)
       const id = `DLV-${Math.max(1048, ...numbers) + 1}`
@@ -1008,6 +1019,7 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
         partnerEarnings: action.earnings ?? null,
         customerName: action.customerName?.trim() || undefined,
         customerPhone: customerPhone || undefined,
+        customerUid,
         orderValue: action.orderValue ?? null,
         collectAmount:
           action.paymentMode === 'Cash on delivery'
@@ -1053,6 +1065,8 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       if (action.itemCount != null && (!Number.isInteger(action.itemCount) || action.itemCount < 1 || action.itemCount > 99)) throw new Error('Item count must be between 1 and 99.')
       const customerPhone = (action.customerPhone ?? '').replace(/\D/g, '')
       if (customerPhone && customerPhone.length < 10) throw new Error('Customer phone must have at least 10 digits.')
+      const customerUid = action.customerUid?.trim() || undefined
+      if (customerUid && (customerUid.length > 128 || /\s/.test(customerUid))) throw new Error('Customer app UID must be a single value up to 128 characters.')
       validateDeliveryPayment(action.paymentMode ?? 'Prepaid', action.orderValue, action.collectAmount)
       const starts = new Date(action.scheduledStart)
       const ends = new Date(action.scheduledEnd)
@@ -1081,6 +1095,7 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       delivery.partnerEarnings = action.earnings ?? null
       delivery.customerName = action.customerName?.trim() || undefined
       delivery.customerPhone = customerPhone || undefined
+      delivery.customerUid = customerUid
       delivery.orderValue = action.orderValue ?? null
       delivery.collectAmount =
         action.paymentMode === 'Cash on delivery'
@@ -1640,6 +1655,10 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       application.partnerAppUid ??= record.id
       if (action.decision === 'Approved') {
         const result = approveApplication(data, application, action.note, at, linkedPartner?.id ?? null)
+        const approvedPartner = data.partners.find((partner) => partner.partnerAppUid === record.id)
+        if (approvedPartner && record.upiId?.trim()) {
+          approvedPartner.upiId = record.upiId.trim()
+        }
         return { message: `${result.message} delivery_app will be updated when the Firebase administrator is signed in.` }
       }
       return { message: rejectApplication(data, application, action.note, at).message }
@@ -1648,6 +1667,7 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       const ticket = data.partnerAppTickets.find((item) => item.id === action.ticketId)
       if (!ticket) throw new Error('Support ticket could not be found.')
       ticket.status = action.status
+      if (action.message !== undefined) ticket.message = action.message
       ticket.updatedAt = action.at
       audit(data, 'Partner app account updated', 'Partner', ticket.partnerUid, 'Open', action.status, `Support ticket ${ticket.id} marked ${action.status}.`, action.at)
       return { message: `Ticket ${ticket.id} marked ${action.status.toLowerCase()}.` }

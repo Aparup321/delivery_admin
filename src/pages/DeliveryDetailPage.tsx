@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { userCan } from '../domain/admin'
 import { DELIVERY_MILESTONES, type Delivery, type OperationsState } from '../domain/model'
 import { hasServiceAreaCoordinate, serviceAreaCoordinate } from '../domain/serviceAreas'
+import { deliveryPaymentAmount, deliveryPaymentLabel } from '../domain/operations'
 import { MapPreview } from '../components/MapPreview'
 import { Button, ConfirmDialog, formatDate, Icon, Panel, PanelHeading, StatusBadge } from '../components/ui'
 import { useOperations } from '../state/OperationsProvider'
@@ -44,6 +45,7 @@ export function DeliveryDetailPage({ data, delivery, open }: Props) {
   const canManage = userCan(frame.data.user, 'delivery-management')
   const partnerAccepted = Boolean(currentAssignment && (delivery.status === 'In Transit' || liveAccepts || localAccepts))
   const canRemovePartner = Boolean(currentAssignment && !partnerAccepted && delivery.status === 'Assigned' && canOperate && !isTerminal)
+  const paymentAmount = deliveryPaymentAmount(delivery)
   const mapRoute = useMemo(() => ({
     approximate: liveDelivery ? false : !hasServiceAreaCoordinate(delivery.pickup) || !hasServiceAreaCoordinate(delivery.drop),
     points: liveDelivery ? [
@@ -81,7 +83,8 @@ export function DeliveryDetailPage({ data, delivery, open }: Props) {
             <div className="detail-info-item"><span>Scheduled window</span><strong><Icon name="calendar" size={15} />{formatDate(delivery.scheduledStart)} — {formatDate(delivery.scheduledEnd)}</strong><small>Times are local schedule values</small></div>
             <div className="detail-info-item detail-instructions"><span>Special instructions</span><strong>{delivery.specialInstructions || 'No special instructions'}</strong><small>Customer details are shared only with the assigned partner.</small></div>
             {delivery.customerName || delivery.customerPhone ? <div className="detail-info-item"><span>Customer</span><strong>{delivery.customerName || 'Customer'}{delivery.customerPhone ? ` · ${delivery.customerPhone}` : ''}</strong><small>Contact shared with the assigned partner</small></div> : null}
-            {delivery.paymentMode === 'Cash on delivery' && delivery.collectAmount != null ? <div className="detail-info-item"><span>COD to collect</span><strong>₹{delivery.collectAmount.toLocaleString('en-IN')}</strong><small>Order value ₹{(delivery.orderValue ?? delivery.collectAmount).toLocaleString('en-IN')}</small></div> : null}
+            <div className="detail-info-item"><span>Payment</span><strong>{deliveryPaymentLabel(delivery)}</strong><small>{delivery.paymentMode === 'UPI' ? paymentAmount != null ? `UPI QR amount ₹${paymentAmount.toLocaleString('en-IN')} is generated in the partner app` : 'UPI order · no amount set for the QR' : delivery.paymentMode === 'Cash on delivery' ? paymentAmount != null ? `Partner collects ₹${paymentAmount.toLocaleString('en-IN')} in cash` : 'Cash on delivery · no collection amount set' : 'Prepaid order · no collection at handover'}</small></div>
+            {delivery.customerUid ? <div className="detail-info-item"><span>Customer chat UID</span><strong>{delivery.customerUid}</strong><small>Customer can join deliveries/{delivery.id}/messages</small></div> : null}
           </div>
         </Panel>
 

@@ -104,6 +104,7 @@ function PartnerAppRecordDialog({ record, data, onClose, open }: { record: Partn
         <div><span>Application</span><strong>{record.applicationStatus ? <StatusBadge status={appStatusLabel(record.applicationStatus)} /> : '—'}</strong></div>
         <div><span>Account state</span><strong>{record.status ? <StatusBadge status={record.status} /> : '—'}</strong></div>
         <div><span>Presence</span><strong>{presenceText(record)}</strong></div>
+        <div><span>Payout UPI</span><strong>{record.upiId || record.fields.upiId || 'Not provided'}</strong></div>
         <div><span>Admin partner</span><strong>{linkedPartner ? `${linkedPartner.id} · ${linkedPartner.name}` : '—'}</strong></div>
         <div><span>Service areas</span><strong>{record.serviceAreas.length ? record.serviceAreas.join(', ') : '—'}</strong></div>
       </div>
@@ -155,7 +156,7 @@ function PartnerAppDataPage({ data, open }: { data: OperationsState; open: (path
   }
   const filtered = useMemo(() => data.partnerAppRecords.filter((record) => {
     const query = search.trim().toLowerCase()
-    return !query || [record.id, record.partnerId ?? '', record.name, record.phone ?? '', record.email ?? '', record.vehicle ?? '', record.status ?? '', record.applicationStatus ?? '', ...record.serviceAreas].join(' ').toLowerCase().includes(query)
+    return !query || [record.id, record.partnerId ?? '', record.name, record.phone ?? '', record.email ?? '', record.vehicle ?? '', record.status ?? '', record.applicationStatus ?? '', record.upiId ?? '', ...record.serviceAreas].join(' ').toLowerCase().includes(query)
   }).sort((a, b) => (b.updatedAt ?? b.syncedAt).localeCompare(a.updatedAt ?? a.syncedAt)), [data.partnerAppRecords, search])
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize))
   const visible = filtered.slice((page - 1) * pageSize, page * pageSize)
@@ -196,7 +197,7 @@ function PartnerAppDataPage({ data, open }: { data: OperationsState; open: (path
           ? <Button variant="primary" onClick={refreshLive} disabled={syncing || !configured}><Icon name="refresh" size={14} />{syncing ? 'Refreshing…' : 'Refresh live data'}</Button>
           : <Button variant="primary" onClick={beginFirebaseDataConnection} disabled={!configured}><Icon name="lock" size={14} />Sign in with Firebase</Button>} /> : <>
           <div className="filter-toolbar kyc-filter-toolbar"><label className="search-control"><Icon name="search" size={16} /><input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1) }} placeholder="Search record, partner ID, contact, vehicle, status, or application" aria-label="Search partner app records" /></label></div>
-          <div className="table-scroll"><table className="data-table app-data-table"><thead><tr><th>App record</th><th>Contact</th><th>Vehicle / areas</th><th>Application</th><th>Account state</th><th>Presence</th><th>Admin partner</th><th>Updated</th><th /></tr></thead><tbody>
+          <div className="table-scroll"><table className="data-table app-data-table"><thead><tr><th>App record</th><th>Contact</th><th>Vehicle / areas</th><th>Payout UPI</th><th>Application</th><th>Account state</th><th>Presence</th><th>Admin partner</th><th>Updated</th><th /></tr></thead><tbody>
             {visible.map((item) => {
               const partner = linkedPartnerForRecord(data, item)
               const application = applicationForRecord(data, item, partner)
@@ -204,6 +205,7 @@ function PartnerAppDataPage({ data, open }: { data: OperationsState; open: (path
                 <td><span className="partner-cell"><span className="mini-avatar">{initials(item.name)}</span><span><b>{item.name}</b><small>{item.id}</small></span></span></td>
                 <td><span className="application-documents"><strong>{item.phone ?? 'No phone'}</strong><small>{item.email ?? 'No email'}</small></span></td>
                 <td><span className="application-documents"><strong>{item.vehicle ?? '—'}</strong><small>{item.serviceAreas.slice(0, 2).join(', ') || 'No areas'}{item.serviceAreas.length > 2 ? ` +${item.serviceAreas.length - 2}` : ''}</small></span></td>
+                <td><span className="application-documents"><strong>{item.upiId || 'No payout UPI'}</strong><small>Payout account</small></span></td>
                 <td>{item.applicationStatus ? <StatusBadge status={appStatusLabel(item.applicationStatus)} /> : <span className="muted-text">—</span>}</td>
                 <td>{item.status ? <StatusBadge status={item.status} /> : <span className="muted-text">—</span>}</td>
                 <td>{presenceText(item)}</td>
@@ -287,7 +289,7 @@ export function PartnersPage({ data, open, viewFromUrl }: DirectoryProps) {
 
   const filtered = useMemo(() => data.partners.filter((partner) => {
     const query = search.trim().toLowerCase()
-    const matchesQuery = !query || [partner.id, partner.name, partner.maskedPhone, partner.vehicle, ...partner.serviceAreas].join(' ').toLowerCase().includes(query)
+    const matchesQuery = !query || [partner.id, partner.name, partner.maskedPhone, partner.vehicle, partner.upiId ?? '', ...partner.serviceAreas].join(' ').toLowerCase().includes(query)
     const status = partnerVerification(data, partner)
     const isEligible = deliveryForEligibility ? getPartnerEligibility(data, partner, deliveryForEligibility).eligible : partner.availability === 'Available'
     return matchesQuery && (availability === 'All' || partner.availability === availability)
@@ -315,7 +317,7 @@ export function PartnersPage({ data, open, viewFromUrl }: DirectoryProps) {
         <label className="filter-control"><span>Verification</span><select value={verification} onChange={(event) => { setVerification(event.target.value); setPage(1) }}><option>All</option><option>Verified</option><option>Incomplete</option><option>Under Review</option><option>Attention Required</option></select></label>
         <label className="filter-control"><span>Eligibility</span><select value={eligibility} onChange={(event) => { setEligibility(event.target.value); setPage(1) }}><option>All</option><option>Eligible</option><option>Ineligible</option></select></label>
       </div>
-      <div className="table-scroll"><table className="data-table partner-table"><thead><tr><th>Partner</th><th>Vehicle</th><th>Service area</th><th>Verification</th><th>Availability</th><th>Current assignment</th><th>Eligibility</th><th>Actions</th></tr></thead><tbody>
+      <div className="table-scroll"><table className="data-table partner-table"><thead><tr><th>Partner</th><th>Vehicle</th><th>Payout UPI</th><th>Service area</th><th>Verification</th><th>Availability</th><th>Current assignment</th><th>Eligibility</th><th>Actions</th></tr></thead><tbody>
         {visible.map((partner) => {
           const active = getActiveAssignment(data, partner.id)
           const assignedDelivery = active ? data.deliveries.find((delivery) => delivery.id === active.deliveryId) : undefined
@@ -324,6 +326,7 @@ export function PartnersPage({ data, open, viewFromUrl }: DirectoryProps) {
           return <tr key={partner.id}>
             <td><button className="partner-cell partner-profile-button" onClick={() => open(`/admin/partners/${partner.id}`)}><span className="mini-avatar">{initials(partner.name)}</span><span><b>{partner.name}</b><small>{partner.id} · Registered {formatDate(partner.registeredAt, { month: 'short', year: 'numeric' })}</small></span></button></td>
             <td><span className="vehicle-cell"><Icon name={partner.vehicle === 'Van' ? 'van' : partner.vehicle === 'On foot' ? 'user' : 'bike'} size={16} />{partner.vehicle}</span></td>
+            <td><span className="payment-cell">{partner.upiId || 'Not provided'}</span></td>
             <td><span className="area-list">{partner.serviceAreas.slice(0, 2).join(', ')}{partner.serviceAreas.length > 2 && <small>+{partner.serviceAreas.length - 2} areas</small>}</span></td>
             <td><StatusBadge status={verificationState} /></td>
             <td><span className="availability-cell"><StatusBadge status={partner.availability} />{partner.availability === 'Suspended' && partner.suspendedUntil && <small>Until {formatSuspensionEnd(partner.suspendedUntil)}</small>}</span></td>
@@ -418,7 +421,7 @@ export function PartnerProfilePage({ data, open, partnerId, initialDocumentId }:
     'applicationStatus', 'status', 'availability', 'isOnline', 'lastSeen', 'lastSignInAt',
     'updatedAt', 'submittedAt', 'statusUpdatedAt', 'joinedOn', 'rating',
     'profilePhotoUrl', 'profilePhotoPath', 'lastLocation', 'lastLocationUpdatedAt',
-    'presenceUpdatedAt',
+    'presenceUpdatedAt', 'upiId',
   ])
   const additionalLiveFields = Object.entries(liveFields).filter(([key, value]) =>
     value.trim()
@@ -442,7 +445,7 @@ export function PartnerProfilePage({ data, open, partnerId, initialDocumentId }:
     <div className="profile-columns">
       <div className="profile-main-column">
         <Panel><PanelHeading title="Partner and vehicle" detail={liveRecord ? 'Live synchronized partner details' : 'Live partner details are not synchronized'} />
-          <div className="profile-data-grid"><div><span>Firebase UID</span><strong>{liveRecord?.id ?? 'Not linked'}</strong></div><div><span>Vehicle</span><strong><Icon name={partner.vehicle === 'Van' ? 'van' : partner.vehicle === 'On foot' ? 'user' : 'bike'} size={16} />{liveValue('vehicleType', 'vehicle.type') ?? partner.vehicle}</strong></div><div><span>Model</span><strong>{liveValue('vehicleModel', 'vehicle.model', 'model') ?? 'Not provided'}</strong></div><div><span>Colour</span><strong>{liveValue('vehicleColour', 'vehicle.color', 'colour', 'color') ?? 'Not provided'}</strong></div><div><span>Registration number</span><strong>{liveValue('vehicleRegistrationNumber', 'vehicle.registrationNumber', 'registrationNumber') ?? 'Not provided'}</strong></div><div><span>Licence number</span><strong>{liveValue('vehicleLicenceNumber', 'vehicle.licenceNumber', 'licenceNumber', 'licenseNumber') ?? 'Not provided'}</strong></div><div><span>Address</span><strong>{liveValue('addressLine', 'address', 'fullAddress') ?? 'Not provided'}</strong></div><div><span>City / pincode</span><strong>{[liveValue('city'), liveValue('pincode', 'postalCode')].filter(Boolean).join(' / ') || 'Not provided'}</strong></div><div><span>Service areas</span><strong>{partner.serviceAreas.join(', ') || liveServiceAreas(liveRecord).join(', ') || 'Not provided'}</strong></div><div><span>Application status</span><strong>{liveRecord?.applicationStatus ?? 'Not synchronized'}</strong></div><div><span>Account state</span><strong>{liveRecord?.status ?? 'Not synchronized'}</strong></div><div><span>App presence</span><strong>{liveRecord ? livePresenceLabel : 'Not synchronized'}</strong></div></div>
+          <div className="profile-data-grid"><div><span>Firebase UID</span><strong>{liveRecord?.id ?? 'Not linked'}</strong></div><div><span>Vehicle</span><strong><Icon name={partner.vehicle === 'Van' ? 'van' : partner.vehicle === 'On foot' ? 'user' : 'bike'} size={16} />{liveValue('vehicleType', 'vehicle.type') ?? partner.vehicle}</strong></div><div><span>Payout UPI</span><strong>{partner.upiId ?? liveRecord?.upiId ?? liveValue('upiId') ?? 'Not provided'}</strong></div><div><span>Model</span><strong>{liveValue('vehicleModel', 'vehicle.model', 'model') ?? 'Not provided'}</strong></div><div><span>Colour</span><strong>{liveValue('vehicleColour', 'vehicle.color', 'colour', 'color') ?? 'Not provided'}</strong></div><div><span>Registration number</span><strong>{liveValue('vehicleRegistrationNumber', 'vehicle.registrationNumber', 'registrationNumber') ?? 'Not provided'}</strong></div><div><span>Licence number</span><strong>{liveValue('vehicleLicenceNumber', 'vehicle.licenceNumber', 'licenceNumber', 'licenseNumber') ?? 'Not provided'}</strong></div><div><span>Address</span><strong>{liveValue('addressLine', 'address', 'fullAddress') ?? 'Not provided'}</strong></div><div><span>City / pincode</span><strong>{[liveValue('city'), liveValue('pincode', 'postalCode')].filter(Boolean).join(' / ') || 'Not provided'}</strong></div><div><span>Service areas</span><strong>{partner.serviceAreas.join(', ') || liveServiceAreas(liveRecord).join(', ') || 'Not provided'}</strong></div><div><span>Application status</span><strong>{liveRecord?.applicationStatus ?? 'Not synchronized'}</strong></div><div><span>Account state</span><strong>{liveRecord?.status ?? 'Not synchronized'}</strong></div><div><span>App presence</span><strong>{liveRecord ? livePresenceLabel : 'Not synchronized'}</strong></div></div>
           {liveRecord && additionalLiveFields.length > 0 && <div className="submitted-fields"><strong>Additional submitted information</strong><div className="profile-data-grid">{additionalLiveFields.map(([key, value]) => <div key={key}><span>{key}</span><strong>{value}</strong></div>)}</div></div>}
           <div className="illustrative-note"><Icon name="shield" size={14} />Only authorized administrators can view these personal and document details. Security tokens and secrets are excluded.</div>
         </Panel>

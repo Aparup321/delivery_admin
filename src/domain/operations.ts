@@ -24,6 +24,23 @@ export function liveServiceAreas(record: PartnerAppRecord | undefined) {
   return city ? [city] : []
 }
 
+/** Payment amount the partner verifies in their app for UPI/COD jobs. */
+export function deliveryPaymentAmount(
+  delivery: Pick<Delivery, 'paymentMode' | 'orderValue' | 'collectAmount'>,
+) {
+  if (delivery.paymentMode === 'UPI') return delivery.orderValue ?? null
+  if (delivery.paymentMode === 'Cash on delivery') return delivery.collectAmount ?? null
+  return null
+}
+
+export function deliveryPaymentLabel(
+  delivery: Pick<Delivery, 'paymentMode' | 'orderValue' | 'collectAmount'>,
+) {
+  const mode = delivery.paymentMode ?? 'Prepaid'
+  const amount = deliveryPaymentAmount(delivery)
+  return amount == null ? mode : `${mode} · ₹${amount.toLocaleString('en-IN')}`
+}
+
 /** A partner can accept nearby work after delivering outside their home area. */
 const CURRENT_AREA_RADIUS_KM = 12
 const CURRENT_LOCATION_MAX_AGE_MS = 2 * 60 * 60_000

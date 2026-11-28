@@ -108,6 +108,8 @@ export interface Delivery {
   /** Optional customer handover details sent to the partner. */
   customerName?: string
   customerPhone?: string
+  /** Firebase Auth UID of the customer, used to join delivery chat. */
+  customerUid?: string
   /** Value of the order and the cash the partner must collect for COD. */
   orderValue?: number | null
   collectAmount?: number | null
@@ -187,6 +189,8 @@ export interface PartnerAppRecord {
   isOnline?: boolean | null
   serviceAreas: string[]
   updatedAt: string | null
+  /** Partner payout UPI stored by delivery_app at partners/{uid}.upiId. */
+  upiId?: string | null
   fields: Record<string, string>
   syncedAt: string
 }
@@ -204,6 +208,8 @@ export interface PartnerAppTicket {
   subject: string
   message: string
   status: string
+  /** delivery_app writes High for withdrawal and urgent tickets. */
+  priority?: 'High' | 'Normal'
   createdAt: string
   updatedAt: string | null
   syncedAt: string
@@ -230,6 +236,8 @@ export interface Partner {
   needsOperationalReview: boolean
   /** Firestore document ID in delivery_app's partners collection, when linked. */
   partnerAppUid: string | null
+  /** Payout UPI copied from delivery_app; read-only in the console. */
+  upiId?: string | null
   /** Where the directory record originated. */
   source?: 'admin' | 'delivery_app'
 }
@@ -277,6 +285,8 @@ export interface LiveOrderSnapshot {
   earnings: number
   itemCount: number
   paymentMode: 'Prepaid' | 'Cash on delivery' | 'UPI'
+  /** Customer Firebase Auth UID for delivery chat, when the ordering app sent one. */
+  customerUid?: string | null
   note: string | null
   dropOtp: string | null
   requestedAt: string | null

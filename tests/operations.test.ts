@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createDemoState } from '../src/domain/seed.ts'
-import { getPartnerEligibility, hasPartnerAccepted, livePresenceState, liveServiceAreas, nextPartnerId, vehicleCanCarry } from '../src/domain/operations.ts'
+import { getPartnerEligibility, hasPartnerAccepted, livePresenceState, liveServiceAreas, nextPartnerId, vehicleCanCarry, deliveryPaymentLabel } from '../src/domain/operations.ts'
 import { buildKycQueue, documentTracksExpiry, liveApplicationStatus, liveDocumentsBlocked, partnerVerification } from '../src/domain/kyc.ts'
 import { appReducer, type AppFrame, type OperationAction } from '../src/state/operationsReducer.ts'
 import { loadOperationsState, saveOperationsState } from '../src/data/persistence.ts'
@@ -877,13 +877,14 @@ test('a linked live partner backfills missing service area and registration from
   partner.partnerAppUid = 'live-backfill-uid'
   partner.serviceAreas = []
   partner.maskedRegistration = 'Not provided'
+  partner.upiId = null
   const synced = apply(frame, {
     type: 'partnerApp.sync-result',
     at: '2026-11-26T09:00:00.000Z',
     records: [{
       id: 'live-backfill-uid', partnerId: partner.id, name: partner.name, phone: null, email: null,
       vehicle: partner.vehicle, status: 'pending', applicationStatus: 'submitted', isOnline: false,
-      serviceAreas: [], updatedAt: '2026-11-26T08:55:00.000Z',
+      serviceAreas: [], upiId: 'backfill@okaxis', updatedAt: '2026-11-26T08:55:00.000Z',
       fields: { fullName: partner.name, city: 'New Town', vehicleRegistrationNumber: 'WB02AB1234' },
       syncedAt: '2026-11-26T09:00:00.000Z',
     }],
@@ -892,6 +893,7 @@ test('a linked live partner backfills missing service area and registration from
   const updated = synced.data.partners.find((entry) => entry.id === partner.id)!
   assert.deepEqual(updated.serviceAreas, ['New Town'])
   assert.equal(updated.maskedRegistration, 'WB-••-1234')
+  assert.equal(updated.upiId, 'backfill@okaxis')
 })
 
 test('partner sync merges vehicle numbers without overwriting partner fields', () => {
@@ -1029,6 +1031,7 @@ test('a newly synced delivery_app support ticket creates one unread admin notifi
       subject: 'Unable to go online',
       message: 'The app says my account is paused.',
       status: 'Open',
+      priority: 'High' as const,
       createdAt: '2026-06-02T09:59:00.000Z',
       updatedAt: null,
       syncedAt: '2026-06-02T10:00:00.000Z',
@@ -1040,6 +1043,7 @@ test('a newly synced delivery_app support ticket creates one unread admin notifi
   assert.equal(ticketNotification?.readAt, null)
   assert.equal(ticketNotification?.relatedRecordId, 'ticket-1001')
   assert.equal(ticketNotification?.relatedPath, '/admin/support?ticket=ticket-1001')
+  assert.equal(synced.data.partnerAppTickets[0].priority, 'High')
   assert.match(ticketNotification?.title ?? '', /Unable to go online/)
 
   const repeated = apply(synced, {
@@ -1070,7 +1074,7 @@ test('a live delivery_app application can be reviewed, approved, and linked with
     records: [{
       id: 'live-partner-uid', partnerId: 'live-partner-uid', name: 'Aparup Santra', phone: '+91 98356 48245',
       email: 'aparup@example.com', vehicle: 'bike', status: 'pending', applicationStatus: 'submitted',
-      serviceAreas: ['Barasat'], updatedAt: '2026-06-01T09:55:00.000Z',
+      serviceAreas: ['Barasat'], upiId: 'aparup@okhdfcbank', updatedAt: '2026-06-01T09:55:00.000Z',
       fields: { fullName: 'Aparup Santra', applicationStatus: 'submitted' }, syncedAt: '2026-06-01T10:00:00.000Z',
     }],
   })
@@ -1094,6 +1098,7 @@ test('a live delivery_app application can be reviewed, approved, and linked with
   const partner = approved.data.partners.find((item) => item.id === application.partnerId)!
   assert.equal(partner.name, 'Aparup Santra')
   assert.equal(partner.partnerAppUid, 'live-partner-uid')
+  assert.equal(partner.upiId, 'aparup@okhdfcbank')
   const approvalLog = approved.data.auditLogs.find((item) => item.eventType === 'Application approved' && item.targetId === application.id)!
   const approvalIntent = buildPartnerAppWriteIntent(approved.data, approvalLog)
   assert.equal(approvalIntent?.kind, 'application')
@@ -1144,12 +1149,13 @@ test('assigning a linked partner builds a delivery offer write for delivery_app'
   const approved = apply(frame, { type: 'partnerApp.review', recordId: 'live-assignee-uid', decision: 'Approved', note: 'Approved for the assignment test' })
   expectSuccess(approved)
 
-  const assigned = apply(approved, { type: 'delivery.create', pickup: 'New Town', drop: 'Salt Lake', packageSize: 'Small', weight: 1.5, vehicle: 'Any', scheduledStart: '2026-06-01T11:00:00.000Z', scheduledEnd: '2026-06-01T12:00:00.000Z', instructions: 'Ring the bell twice', category: 'Grocery', itemCount: 3, paymentMode: 'Prepaid', earnings: 90 })
+  const assigned = apply(approved, { type: 'delivery.create', pickup: 'New Town', drop: 'Salt Lake', packageSize: 'Small', weight: 1.5, vehicle: 'Any', scheduledStart: '2026-06-01T11:00:00.000Z', scheduledEnd: '2026-06-01T12:00:00.000Z', instructions: 'Ring the bell twice', category: 'Grocery', itemCount: 3, paymentMode: 'Prepaid', earnings: 90, customerUid: 'customer-chat-1' })
   expectSuccess(assigned)
   const createdId = assigned.data.deliveries[0].id
   assert.equal(assigned.data.deliveries[0].category, 'Grocery')
   assert.equal(assigned.data.deliveries[0].itemCount, 3)
   assert.equal(assigned.data.deliveries[0].partnerEarnings, 90)
+  assert.equal(assigned.data.deliveries[0].customerUid, 'customer-chat-1')
 
   frame = apply(assigned, { type: 'delivery.assign', deliveryId: createdId, partnerId: approved.data.applications.find((item) => item.partnerAppUid === 'live-assignee-uid')!.partnerId! })
   expectSuccess(frame)
@@ -1167,6 +1173,7 @@ test('assigning a linked partner builds a delivery offer write for delivery_app'
     assert.equal(intent.paymentMode, 'Prepaid')
     assert.equal(intent.earnings, 90)
     assert.equal(intent.note, 'Ring the bell twice')
+    assert.equal(intent.customerUid, 'customer-chat-1')
     assert.ok(intent.expiresAt > intent.requestedAt)
     assert.ok(intent.distanceKm > 0)
   }
@@ -1201,6 +1208,7 @@ test('UPI deliveries require an order value and never carry a cash collection am
   assert.equal(delivery.paymentMode, 'UPI')
   assert.equal(delivery.orderValue, 450)
   assert.equal(delivery.collectAmount, null)
+  assert.equal(deliveryPaymentLabel(delivery), 'UPI · ₹450')
 })
 
 test('editing an unassigned delivery updates shared details without a live write', () => {
@@ -1282,6 +1290,7 @@ test('editing a published offer builds a targeted delivery_app detail update', (
     earnings: 120,
     customerName: 'Test Customer',
     customerPhone: '9876543210',
+    customerUid: 'customer-chat-2',
     orderValue: 500,
     collectAmount: 500,
   })
@@ -1299,6 +1308,7 @@ test('editing a published offer builds a targeted delivery_app detail update', (
     assert.equal(intent.earnings, 120)
     assert.equal(intent.customerName, 'Test Customer')
     assert.equal(intent.customerPhone, '9876543210')
+    assert.equal(intent.customerUid, 'customer-chat-2')
     assert.equal(intent.orderValue, 500)
     assert.equal(intent.collectAmount, 500)
     assert.ok(intent.distanceKm > 0)
@@ -2412,6 +2422,7 @@ test('live deliveries from delivery_app are normalized for the operations map', 
           paymentMode: { stringValue: 'Cash' },
           customerName: { stringValue: 'R. Das' },
           customerPhoneMasked: { stringValue: '+91 ***** 4321' },
+          customerUid: { stringValue: 'customer-auth-2001' },
           requestedAt: { stringValue: '2026-11-16T09:00:00.000Z' },
           events: {
             arrayValue: {
@@ -2450,6 +2461,7 @@ test('live deliveries from delivery_app are normalized for the operations map', 
   assert.equal(delivery.pickup.name, 'Salt Lake Hub')
   assert.equal(delivery.destination.latitude, 22.52)
   assert.equal(delivery.etaMinutes, 22)
+  assert.equal(delivery.customerUid, 'customer-auth-2001')
   assert.equal(delivery.events.length, 2)
   assert.equal(delivery.currentLocation?.updatedAt, '2026-11-16T09:12:00.000Z')
 })

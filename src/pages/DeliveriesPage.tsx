@@ -4,7 +4,7 @@ import type { Delivery, DeliveryLocation, OperationsState, PackageSize, VehicleT
 import { coordinateDistanceKm, estimatePartnerEarnings } from '../domain/estimates'
 import { Button, ConfirmDialog, Dialog, EmptyState, Icon, Panel, StatusBadge, formatDate } from '../components/ui'
 import { userCan } from '../domain/admin'
-import { hasPartnerAccepted } from '../domain/operations'
+import { hasPartnerAccepted, deliveryPaymentLabel } from '../domain/operations'
 import { useOperations } from '../state/OperationsProvider'
 import { hasFirebaseAdminSession } from '../services/firebaseAuth'
 import { useLiveDeliveries } from '../hooks/useLiveDeliveries'
@@ -99,6 +99,7 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
   const [paymentMode, setPaymentMode] = useState<Delivery['paymentMode']>(delivery?.paymentMode ?? 'Prepaid')
   const [customerName, setCustomerName] = useState(delivery?.customerName ?? '')
   const [customerPhone, setCustomerPhone] = useState(delivery?.customerPhone ?? '')
+  const [customerUid, setCustomerUid] = useState(delivery?.customerUid ?? '')
   const [orderValue, setOrderValue] = useState(delivery?.orderValue != null ? String(delivery.orderValue) : '')
   const [collectAmount, setCollectAmount] = useState(delivery?.collectAmount != null ? String(delivery.collectAmount) : '')
   const [earnings, setEarnings] = useState(delivery?.partnerEarnings != null ? String(delivery.partnerEarnings) : '')
@@ -305,6 +306,10 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
     if (customerPhone.trim() && !/^[6-9]\d{9}$/.test(phone)) {
       next.customerPhone = 'Enter a valid 10-digit Indian mobile number starting with 6–9.'
     }
+    const uid = customerUid.trim()
+    if (uid && (uid.length > 128 || /\s/.test(uid))) {
+      next.customerUid = 'Enter the customer Firebase Auth UID without spaces (max 128 characters).'
+    }
 
     const order = parseAmount(orderValue)
     if (orderValue.trim() && (order === null || !Number.isFinite(order) || order < 0 || order > 10_000_000)) {
@@ -372,6 +377,7 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
       earnings: parseAmount(earnings),
       customerName: customerName.trim() || undefined,
       customerPhone: phoneDigits(customerPhone) || undefined,
+      customerUid: customerUid.trim() || undefined,
       orderValue: order,
       collectAmount: paymentMode === 'Cash on delivery' ? collect ?? order : null,
     }
@@ -496,6 +502,7 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
         <label className={`field-label ${errors.paymentMode ? 'has-error' : ''}`}>Payment mode<select data-delivery-field="paymentMode" value={paymentMode} onChange={(event) => setPaymentMode(event.target.value as Delivery['paymentMode'])}><option>Prepaid</option><option>Cash on delivery</option><option>UPI</option></select><small className="field-help">UPI shows a payment QR in the partner app. Cash on delivery shows the amount to collect.</small><FieldError message={errors.paymentMode} /></label>
         <label className={`field-label ${errors.customerName ? 'has-error' : ''}`}>Customer name<input data-delivery-field="customerName" maxLength={80} value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="Name shared with the partner" /><FieldError message={errors.customerName} /></label>
         <label className={`field-label ${errors.customerPhone ? 'has-error' : ''}`}>Customer phone<input inputMode="tel" data-delivery-field="customerPhone" aria-invalid={Boolean(errors.customerPhone)} value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} placeholder="10-digit mobile number" /><FieldError message={errors.customerPhone} /></label>
+        <label className={`field-label ${errors.customerUid ? 'has-error' : ''}`}>Customer app UID (optional)<input data-delivery-field="customerUid" aria-invalid={Boolean(errors.customerUid)} maxLength={128} value={customerUid} onChange={(event) => setCustomerUid(event.target.value)} placeholder="Firebase Auth UID for delivery chat" /><small className="field-help">Only needed when the ordering app supplies the customer's Firebase UID.</small><FieldError message={errors.customerUid} /></label>
         <label className={`field-label ${errors.orderValue ? 'has-error' : ''}`}>Order value (₹)<input type="number" min="0" step="1" data-delivery-field="orderValue" aria-invalid={Boolean(errors.orderValue)} value={orderValue} onChange={(event) => setOrderValue(event.target.value)} placeholder={paymentMode === 'UPI' ? 'Required for the partner QR' : 'e.g. 450'} /><FieldError message={errors.orderValue} /></label>
         <label className={`field-label ${errors.collectAmount ? 'has-error' : ''}`}>COD amount to collect (₹)<input type="number" min="0" step="1" data-delivery-field="collectAmount" aria-invalid={Boolean(errors.collectAmount)} value={collectAmount} onChange={(event) => setCollectAmount(event.target.value)} placeholder="Leave blank to use the order value" disabled={paymentMode !== 'Cash on delivery'} /><FieldError message={errors.collectAmount} /></label>
         <label className={`field-label ${errors.earnings ? 'has-error' : ''}`}>Partner payout (₹)<input type="number" min="0" step="1" data-delivery-field="earnings" aria-invalid={Boolean(errors.earnings)} value={earnings} onChange={(event) => setEarnings(event.target.value)} placeholder={suggestedEarnings ? `Suggested ₹${suggestedEarnings}` : 'e.g. 95'} /><FieldError message={errors.earnings} /></label>
@@ -696,7 +703,7 @@ export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', 
             <th className="select-cell"><input type="checkbox" checked={selectedVisible} onChange={toggleVisible} aria-label="Select visible deliveries" /></th>
             <th><button className="sort-button" onClick={() => changeSort('id')}>Delivery ID <Icon name="sort" size={13} /></button></th>
             <th><button className="sort-button" onClick={() => changeSort('pickup')}>Pickup → drop <Icon name="sort" size={13} /></button></th>
-            <th>Package</th><th><button className="sort-button" onClick={() => changeSort('scheduledStart')}>Scheduled window <Icon name="sort" size={13} /></button></th><th>Assigned partner</th><th><button className="sort-button" onClick={() => changeSort('status')}>Status <Icon name="sort" size={13} /></button></th><th>Assignment</th><th>Exception</th><th aria-label="Actions" />
+            <th>Package</th><th>Payment</th><th><button className="sort-button" onClick={() => changeSort('scheduledStart')}>Scheduled window <Icon name="sort" size={13} /></button></th><th>Assigned partner</th><th><button className="sort-button" onClick={() => changeSort('status')}>Status <Icon name="sort" size={13} /></button></th><th>Assignment</th><th>Exception</th><th aria-label="Actions" />
           </tr></thead>
           <tbody>{visible.map((delivery) => {
             const assigned = partnerFor(data, delivery)
@@ -713,6 +720,7 @@ export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', 
               <td><button className="record-id" onClick={() => open(`/admin/deliveries/${delivery.id}`)}>{delivery.id}</button><small className="cell-subtext">{formatDate(delivery.createdAt, { month: 'short', day: 'numeric' })}</small></td>
               <td><span className="route-cell">{delivery.pickup}<Icon name="arrow" size={13} />{delivery.drop}</span><small className="cell-subtext">{delivery.vehicleRequirement === 'Any' ? 'Any vehicle' : `${delivery.vehicleRequirement} required`}</small></td>
               <td><strong className="package-value">{delivery.packageSize}</strong><small className="cell-subtext">{delivery.estimatedWeightKg > 0 ? `${delivery.estimatedWeightKg.toFixed(1)} kg` : 'Weight not provided'}</small></td>
+              <td><span className="payment-cell">{deliveryPaymentLabel(delivery)}</span><small className="cell-subtext">{delivery.customerUid ? 'Customer chat UID set' : 'No customer chat UID'}</small></td>
               <td><strong className="window-value">{formatDate(delivery.scheduledStart, { hour: 'numeric', minute: '2-digit' })} – {formatDate(delivery.scheduledEnd, { hour: 'numeric', minute: '2-digit' })}</strong><small className="cell-subtext">{formatDate(delivery.scheduledStart, { month: 'short', day: 'numeric' })}</small></td>
               <td>{assigned ? <button className="partner-link" onClick={() => open(`/admin/partners/${assigned.id}`)}><span className="mini-avatar">{assigned.name.split(' ').map((part) => part[0]).join('').replace('.', '')}</span><span><b>{assigned.name}</b><small>{assigned.id}</small></span></button> : <span className="unassigned-cell">Unassigned</span>}</td>
               <td><StatusBadge status={delivery.status} />{delivery.publicationStatus && delivery.publicationStatus !== 'Published' && <small className={`publish-state publish-${delivery.publicationStatus.toLowerCase().replace(/\s+/g, '-')}`}>{delivery.publicationStatus}</small>}</td>
