@@ -9,6 +9,7 @@ import { Button, Icon, Panel, PanelHeading, relativeTime } from '../components/u
 import { useLiveDeliveries } from '../hooks/useLiveDeliveries'
 import { hasFirebaseAdminSession } from '../services/firebaseAuth'
 import { useOperations } from '../state/OperationsProvider'
+import { localDateKey } from '../utils/date'
 
 interface Props {
   data: OperationsState
@@ -52,7 +53,7 @@ function activityByDay(data: OperationsState) {
       return time >= date.getTime() && time < next.getTime()
     }).length
     const completed = data.deliveries.filter((delivery) => delivery.status === 'Completed' && delivery.milestones[5]?.completedAt && new Date(delivery.milestones[5].completedAt).getTime() >= date.getTime() && new Date(delivery.milestones[5].completedAt).getTime() < next.getTime()).length
-    return { label: new Intl.DateTimeFormat(undefined, { weekday: 'short' }).format(date), created, completed }
+    return { date: localDateKey(date), label: new Intl.DateTimeFormat(undefined, { weekday: 'short' }).format(date), created, completed }
   })
 }
 
@@ -248,15 +249,23 @@ export function OverviewPage({ data, open }: Props) {
                 labelStyle={{ color: '#6b6573', fontSize: 9, marginBottom: 4 }}
                 formatter={(value, name) => [`${value} deliver${value === 1 ? 'y' : 'ies'}`, name === 'created' ? 'Created' : 'Completed']}
               />
-              {visibleSeries.created && <Bar dataKey="created" name="created" fill="#8d6bce" radius={[5, 5, 0, 0]} maxBarSize={16} isAnimationActive={!reducedMotion} animationDuration={650} animationEasing="ease-out" activeBar={{ fill: '#6f3fd8', opacity: .86 }} />}
-              {visibleSeries.completed && <Bar dataKey="completed" name="completed" fill="#62a982" radius={[5, 5, 0, 0]} maxBarSize={16} isAnimationActive={!reducedMotion} animationDuration={650} animationEasing="ease-out" activeBar={{ fill: '#4f9e75', opacity: .86 }} />}
+              {visibleSeries.created && <Bar dataKey="created" name="created" fill="#8d6bce" radius={[5, 5, 0, 0]} maxBarSize={16} isAnimationActive={!reducedMotion} animationDuration={650} animationEasing="ease-out" activeBar={{ fill: '#6f3fd8', opacity: .86 }} cursor="pointer" onClick={(entry) => { const point = entry.payload as { date?: string; created?: number } | undefined; if (point?.date && point.created) open(`/admin/deliveries?date=${point.date}&scope=created`) }} />}
+              {visibleSeries.completed && <Bar dataKey="completed" name="completed" fill="#62a982" radius={[5, 5, 0, 0]} maxBarSize={16} isAnimationActive={!reducedMotion} animationDuration={650} animationEasing="ease-out" activeBar={{ fill: '#4f9e75', opacity: .86 }} cursor="pointer" onClick={(entry) => { const point = entry.payload as { date?: string; completed?: number } | undefined; if (point?.date && point.completed) open(`/admin/deliveries?date=${point.date}&scope=completed`) }} />}
             </BarChart>
           </ResponsiveContainer>
         </div>
         <div className="chart-legend-inline">
           <button type="button" className={`chart-series-toggle ${visibleSeries.created ? 'active' : ''}`} aria-pressed={visibleSeries.created} onClick={() => setVisibleSeries((current) => ({ ...current, created: !current.created }))}><i className="legend-purple" />Created <b>{scheduledCreated}</b></button>
           <button type="button" className={`chart-series-toggle ${visibleSeries.completed ? 'active' : ''}`} aria-pressed={visibleSeries.completed} onClick={() => setVisibleSeries((current) => ({ ...current, completed: !current.completed }))}><i className="legend-green" />Completed <b>{scheduledCompleted}</b></button>
-          <span className="demo-caption">Last 7 days · click a series to toggle</span>
+          <span className="demo-caption">Click a bar for that day’s deliveries · legend toggles series</span>
+        </div>
+        <div className="chart-day-actions" aria-label="Open delivery activity by day">
+          {bars.filter((day) => day.created > 0 || day.completed > 0).flatMap((day) => {
+            const actions = []
+            if (day.created > 0) actions.push(<button key={`${day.date}-created`} type="button" onClick={() => open(`/admin/deliveries?date=${day.date}&scope=created`)}>Created · {day.label}<small>{day.created}</small></button>)
+            if (day.completed > 0) actions.push(<button key={`${day.date}-completed`} type="button" onClick={() => open(`/admin/deliveries?date=${day.date}&scope=completed`)}>Completed · {day.label}<small>{day.completed}</small></button>)
+            return actions
+          })}
         </div>
       </Panel>
     </div>

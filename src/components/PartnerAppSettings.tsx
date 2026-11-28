@@ -59,6 +59,7 @@ export function PartnerAppSettings() {
     <div className="partner-app-status">
       <div><span>Connection</span><strong>{firebaseSession ? 'Firebase Authentication' : 'Demo access'}</strong></div>
       <div><span>Project</span><strong>{saved.mode === 'firestore' ? saved.projectId || 'Not configured' : 'Custom REST endpoint'}</strong></div>
+      <div><span>Storage bucket</span><strong>{saved.storageBucket || 'Not configured'}</strong></div>
       <div><span>Last sync</span><strong>{saved.lastSyncAt ? formatDate(saved.lastSyncAt) : 'Not synced'}</strong></div>
       <div><span>Cached partners</span><strong>{frame.data.partnerAppRecords.length}</strong></div>
     </div>

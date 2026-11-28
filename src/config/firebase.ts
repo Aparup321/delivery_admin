@@ -89,6 +89,7 @@ export function applyFirebaseConnectionDefaults(
     ...config,
     projectId: config.projectId.trim() || defaults.projectId,
     apiKey: config.apiKey.trim() || defaults.apiKey,
+    storageBucket: (config.storageBucket ?? '').trim() || defaults.storageBucket,
     databaseId: !configuredDatabase || (configuredDatabase === '(default)' && defaults.firestoreDatabaseId !== '(default)')
       ? defaults.firestoreDatabaseId
       : configuredDatabase,

@@ -56,6 +56,7 @@ export type AuditEventType =
   | 'Partner app data synced'
   | 'Partner app account updated'
   | 'Settings modified'
+  | 'History archived'
   | 'Administrator created'
   | 'Administrator access changed'
   | 'Administrator deactivated'
@@ -165,6 +166,7 @@ export interface PartnerAppConfig {
   projectId: string
   apiKey: string
   databaseId: string
+  storageBucket: string
   partnersCollection: string
   endpointUrl: string
   lastConnectedAt: string | null
@@ -243,6 +245,8 @@ export interface PartnerDocumentReview {
 export interface PartnerAppDocumentFile {
   key: string
   fileName: string | null
+  /** Firebase Storage object path; preferred over the legacy public download URL. */
+  storagePath: string | null
   /** Number typed during onboarding (Aadhaar, PAN, licence, registration, or any newer key). */
   documentNumber: string | null
   downloadUrl: string | null

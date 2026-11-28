@@ -8,7 +8,7 @@
  */
 
 import type { PartnerAppConfig } from '../domain/model.ts'
-import { isRecord, PartnerAppRequestError, partnerAppDocumentEndpoint } from './partnerApp.ts'
+import { fetchWithTimeout, isRecord, PartnerAppRequestError, partnerAppDocumentEndpoint } from './partnerApp.ts'
 import { resolvePartnerAppToken } from './firebaseAuth.ts'
 
 export type PartnerAppAccountStatus = 'pending' | 'active' | 'paused'
@@ -51,13 +51,13 @@ async function patchPartnerDocument(
 
   let response: Response
   try {
-    response = await fetch(url.toString(), {
+    response = await fetchWithTimeout(url.toString(), {
       method: 'PATCH',
       headers,
       body: JSON.stringify({
         fields: Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, encodeValue(value)])),
       }),
-    })
+    }, 'delivery_app partner update timed out after 20 seconds.')
   } catch (error) {
     throw new PartnerAppRequestError(
       `Could not reach delivery_app's Firestore document.${error instanceof Error ? ` (${error.message})` : ''}`,

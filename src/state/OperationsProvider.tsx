@@ -45,6 +45,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
   const [saveTick, setSaveTick] = useState(0)
   const lastSavedPayload = useRef('')
   const remoteRevision = useRef(0)
+  const remoteUpdateTime = useRef<string | null>(null)
   const hydrateGuard = useRef(false)
 
   useEffect(() => {
@@ -88,6 +89,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         }
         lastSavedPayload.current = ''
         remoteRevision.current = 0
+        remoteUpdateTime.current = null
         setSharedReady(true)
         setSharedState({ status: 'synced', lastSyncedAt: null, updatedBy: null, error: null })
         return
@@ -97,6 +99,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         // workflow and its live caches instead of uploading them.
         const remotePayload = JSON.stringify(toSharedPayload(remote.state))
         remoteRevision.current = remote.revision
+        remoteUpdateTime.current = remote.updateTime
         lastSavedPayload.current = remotePayload
         writeSharedWorkflowMeta({ revision: remote.revision, payloadHash: hashSharedPayload(remotePayload), savedAt: new Date().toISOString() })
         const hydrated = mergeSharedPayload(latestData.current, remote.state)
@@ -123,6 +126,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         // A refresh can happen before the debounced shared write completes.
         // Keep the local workflow and push it instead of restoring stale Firestore data.
         remoteRevision.current = remote.revision
+        remoteUpdateTime.current = remote.updateTime
         lastSavedPayload.current = ''
         setSharedReady(true)
         setSharedState({ status: 'saving', lastSyncedAt: remote.updatedAt, updatedBy: remote.updatedBy, error: null })
@@ -135,6 +139,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         return
       }
       remoteRevision.current = remote.revision
+      remoteUpdateTime.current = remote.updateTime
       const remotePayload = JSON.stringify(toSharedPayload(remote.state))
       // A newer revision can still contain identical shared data. Keep the
       // local view and its live caches instead of forcing a needless render.
@@ -176,11 +181,12 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
     const timer = window.setTimeout(async () => {
       setSharedState((current) => ({ ...current, status: 'saving', error: null }))
       try {
-        const revision = await saveSharedWorkflow(config, readPartnerAppToken(), frame.data, frame.data.user.name || 'Administrator')
+        const result = await saveSharedWorkflow(config, readPartnerAppToken(), frame.data, frame.data.user.name || 'Administrator', false, remoteUpdateTime.current)
         lastSavedPayload.current = payload
-        remoteRevision.current = revision
+        remoteRevision.current = result.revision
+        remoteUpdateTime.current = result.updateTime || remoteUpdateTime.current
         const savedAt = new Date().toISOString()
-        writeSharedWorkflowMeta({ revision, payloadHash: hashSharedPayload(payload), savedAt })
+        writeSharedWorkflowMeta({ revision: result.revision, payloadHash: hashSharedPayload(payload), savedAt })
         clearDemoLocalWorkflow()
         setSharedState({ status: 'synced', lastSyncedAt: savedAt, updatedBy: frame.data.user.name, error: null })
       } catch (error) {
@@ -199,11 +205,12 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
     const flush = () => {
       const payload = JSON.stringify(toSharedPayload(frame.data))
       if (payload === lastSavedPayload.current) return
-      void saveSharedWorkflow(config, readPartnerAppToken(), frame.data, frame.data.user.name || 'Administrator', true)
-        .then((revision) => {
+      void saveSharedWorkflow(config, readPartnerAppToken(), frame.data, frame.data.user.name || 'Administrator', true, remoteUpdateTime.current)
+        .then((result) => {
           lastSavedPayload.current = payload
-          remoteRevision.current = revision
-          writeSharedWorkflowMeta({ revision, payloadHash: hashSharedPayload(payload), savedAt: new Date().toISOString() })
+          remoteRevision.current = result.revision
+          remoteUpdateTime.current = result.updateTime || remoteUpdateTime.current
+          writeSharedWorkflowMeta({ revision: result.revision, payloadHash: hashSharedPayload(payload), savedAt: new Date().toISOString() })
           clearDemoLocalWorkflow()
         })
         .catch(() => {

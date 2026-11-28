@@ -1,24 +1,26 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { Button, BrandMark, Icon, PageHeading, initials, type IconName } from './components/ui'
 import { AdminAccountDialog } from './components/AdminAccountDialog'
 import { clearAdminSession, readAdminSession, type AdminSession } from './auth/adminSession'
 import { isMainAdministrator, userHasSection } from './domain/admin'
 import type { AdminSection } from './domain/model'
 import { useOperations } from './state/OperationsProvider'
-import { OverviewPage } from './pages/OverviewPage'
-import { DeliveriesPage } from './pages/DeliveriesPage'
-import { TrackingPage } from './pages/TrackingPage'
-import { DeliveryDetailPage } from './pages/DeliveryDetailPage'
-import { AssignmentPage } from './pages/AssignmentPage'
 import { AdminLoginPage } from './pages/LoginPage'
-import { PartnerProfilePage, PartnersPage } from './pages/PartnersPage'
-import { KycReviewPage } from './pages/KycReviewPage'
-import { NotificationsPage } from './pages/NotificationsPage'
-import { SupportTicketsPage } from './pages/SupportTicketsPage'
-import { AuditLogsPage } from './pages/AuditLogsPage'
-import { SettingsPage } from './pages/SettingsPage'
-import { AdministratorsPage } from './pages/AdministratorsPage'
 import { useAutoPartnerSync } from './hooks/useAutoPartnerSync'
+
+const OverviewPage = lazy(() => import('./pages/OverviewPage').then((module) => ({ default: module.OverviewPage })))
+const DeliveriesPage = lazy(() => import('./pages/DeliveriesPage').then((module) => ({ default: module.DeliveriesPage })))
+const TrackingPage = lazy(() => import('./pages/TrackingPage').then((module) => ({ default: module.TrackingPage })))
+const DeliveryDetailPage = lazy(() => import('./pages/DeliveryDetailPage').then((module) => ({ default: module.DeliveryDetailPage })))
+const AssignmentPage = lazy(() => import('./pages/AssignmentPage').then((module) => ({ default: module.AssignmentPage })))
+const PartnersPage = lazy(() => import('./pages/PartnersPage').then((module) => ({ default: module.PartnersPage })))
+const PartnerProfilePage = lazy(() => import('./pages/PartnersPage').then((module) => ({ default: module.PartnerProfilePage })))
+const KycReviewPage = lazy(() => import('./pages/KycReviewPage').then((module) => ({ default: module.KycReviewPage })))
+const NotificationsPage = lazy(() => import('./pages/NotificationsPage').then((module) => ({ default: module.NotificationsPage })))
+const SupportTicketsPage = lazy(() => import('./pages/SupportTicketsPage').then((module) => ({ default: module.SupportTicketsPage })))
+const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage').then((module) => ({ default: module.AuditLogsPage })))
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage })))
+const AdministratorsPage = lazy(() => import('./pages/AdministratorsPage').then((module) => ({ default: module.AdministratorsPage })))
 
 interface RouteState {
   pathname: string
@@ -27,6 +29,10 @@ interface RouteState {
 
 function currentRoute(): RouteState {
   return { pathname: window.location.pathname.replace(/\/$/, '') || '/admin', search: window.location.search }
+}
+
+function RouteLoading() {
+  return <div className="route-loading" role="status"><span className="route-loading-bar" /><span>Loading workspace…</span></div>
 }
 
 function routeLabel(pathname: string) {
@@ -278,9 +284,9 @@ function AdminWorkspace({ session, onSignedOut }: { session: AdminSession; onSig
         {!storageAvailable && <div className="storage-warning"><Icon name="alert" size={16} /><span>Browser storage is unavailable. Changes may not persist after refresh.</span></div>}
         {showHeading && <PageHeading title={pageTitle} subtitle={pageSubtitle} breadcrumbs={breadcrumbs} onNavigate={open} />}
         {accessDenied && <div className="route-not-found"><Icon name="lock" size={22} /><h2>Administrator access required</h2><p>Your account does not have access to this section. Ask a main administrator to update your sections and actions.</p><Button variant="primary" onClick={() => open('/admin')}>Back to overview</Button></div>}
-        {!accessDenied && <>
-          {routePath === '/admin' && <OverviewPage data={frame.data} open={open} />}
-          {routePath === '/admin/deliveries' && <DeliveriesPage data={frame.data} open={open} statusFromUrl={query.get('status') ?? undefined} initialSearch={query.get('q') ?? ''} />}
+        {!accessDenied && <Suspense fallback={<RouteLoading />}>
+          <>{routePath === '/admin' && <OverviewPage data={frame.data} open={open} />}
+          {routePath === '/admin/deliveries' && <DeliveriesPage data={frame.data} open={open} statusFromUrl={query.get('status') ?? undefined} initialSearch={query.get('q') ?? ''} dateFromUrl={query.get('date') ?? undefined} scopeFromUrl={query.get('scope') ?? undefined} />}
           {routePath === '/admin/tracking' && <TrackingPage data={frame.data} open={open} />}
           {isDeliveryDetail && selectedDelivery && <DeliveryDetailPage data={frame.data} delivery={selectedDelivery} open={open} />}
           {isAssignmentRoute && selectedDelivery && <AssignmentPage data={frame.data} delivery={selectedDelivery} open={open} />}
@@ -293,7 +299,7 @@ function AdminWorkspace({ session, onSignedOut }: { session: AdminSession; onSig
           {routePath === '/admin/audit-logs' && <AuditLogsPage data={frame.data} />}
           {routePath === '/admin/settings' && <SettingsPage data={frame.data} initialTab={query.get('tab') ?? undefined} />}
           {routePath === '/admin/administrators' && <AdministratorsPage data={frame.data} />}
-        </>}
+        </></Suspense>}
         {!routeKnown && <div className="route-not-found"><Icon name="search" size={22} /><h2>Page not found</h2><p>This route is not part of the Delivery Operations console.</p><Button variant="primary" onClick={() => open('/admin')}>Go to overview</Button></div>}
       </main>
     </div>

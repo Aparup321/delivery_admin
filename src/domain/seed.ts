@@ -172,6 +172,7 @@ export const DEFAULT_PARTNER_APP_CONFIG: PartnerAppConfig = applyFirebaseConnect
   projectId: '',
   apiKey: '',
   databaseId: '(default)',
+  storageBucket: '',
   partnersCollection: 'partners',
   endpointUrl: '',
   lastConnectedAt: null,

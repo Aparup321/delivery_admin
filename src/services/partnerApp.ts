@@ -155,7 +155,7 @@ const REQUEST_TIMEOUT_MS = 20_000
  * Firebase REST requests must fail visibly instead of leaving the assignment
  * screen on "Refreshing…" forever when the network or token refresh stalls.
  */
-async function fetchWithTimeout(
+export async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   timeoutMessage: string,
@@ -533,6 +533,7 @@ function decodeDocumentFiles(document: unknown, syncedAt: string): PartnerAppDoc
     return {
       key,
       fileName: asString(record.fileName),
+      storagePath: asString(record.storagePath),
       documentNumber: asString(rawNumbers[key]),
       downloadUrl: asString(record.downloadUrl),
       uploadedAt: asString(record.uploadedAt),
@@ -556,6 +557,24 @@ export async function syncPartnerAppDocuments(config: PartnerAppConfig, token: s
   if (config.mode !== 'firestore') return []
   const payload = await requestFirestoreCollection(config, token, 'partner_documents')
   return normalizePartnerAppDocuments(payload, new Date().toISOString())
+}
+
+/** Authenticated Storage download; avoids long-lived public KYC download URLs. */
+export async function fetchPartnerStorageFile(
+  config: PartnerAppConfig,
+  token: string,
+  storagePath: string,
+): Promise<Blob> {
+  const bucket = config.storageBucket.trim()
+  if (!bucket) throw new PartnerAppRequestError('Firebase Storage bucket is not configured in Settings → Partner app.', '')
+  if (!storagePath.trim()) throw new PartnerAppRequestError('This document has no Storage path.', '')
+  const url = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(storagePath)}?alt=media`
+  const headers: Record<string, string> = { Accept: '*/*' }
+  const accessToken = await resolvePartnerAppToken(token, config.apiKey)
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+  const response = await fetchWithTimeout(url, { headers, cache: 'no-store' }, 'Document download timed out after 20 seconds.')
+  if (!response.ok) throw new PartnerAppRequestError(`The document could not be opened (HTTP ${response.status}). Check Storage rules for the administrator account.`, url)
+  return response.blob()
 }
 
 /**
@@ -651,13 +670,13 @@ async function patchFirestoreDocument(
   const headers: Record<string, string> = { Accept: 'application/json', 'Content-Type': 'application/json' }
   const accessToken = await resolvePartnerAppToken(token, config.apiKey)
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
-  const response = await fetch(url.toString(), {
+  const response = await fetchWithTimeout(url.toString(), {
     method: 'PATCH',
     headers,
     body: JSON.stringify({
       fields: Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, encodeFirestoreValue(value)])),
     }),
-  })
+  }, 'delivery_app document update timed out after 20 seconds.')
   if (!response.ok) throw new PartnerAppRequestError(`delivery_app update failed (HTTP ${response.status}).`, url.toString())
 }
 

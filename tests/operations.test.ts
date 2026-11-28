@@ -14,6 +14,7 @@ import { applyFirebaseConnectionDefaults, type FirebaseEnvConfig } from '../src/
 import type { AdminSection, PartnerAppConfig, PartnerAppDocument, PartnerAppRecord, PartnerAppTicket, PartnerDocumentReview, Permission } from '../src/domain/model.ts'
 import { DEFAULT_ADMIN_EMAIL, DEMO_RESTRICTED_ADMIN_EMAIL } from '../src/domain/admin.ts'
 import { clearAdminSession, createAdminSession, createDemoAdminSession, DEMO_OTP_CODE, isDemoOtpValid, readAdminSession, readDemoAdminSession, storeDemoAdminSession } from '../src/auth/adminSession.ts'
+import { localDateKey } from '../src/utils/date.ts'
 import { csvCell } from '../src/utils/csv.ts'
 import { redactUrlSecrets, safeExternalUrl } from '../src/utils/url.ts'
 import { clearFirebaseAdminSession, isPersistedSessionFresh, readFirebaseAdminSession, storeFirebaseAdminSession, type FirebaseAdminSession } from '../src/services/firebaseAuth.ts'
@@ -2243,6 +2244,14 @@ test('demo workflow marker only matches the exact local payload and can be clear
   } finally {
     delete (globalThis as { window?: unknown }).window
   }
+})
+
+test('delivery activity date keys use the local calendar day', () => {
+  const noon = new Date(2026, 10, 28, 12, 0, 0)
+  assert.equal(localDateKey(noon), '2026-11-28')
+  assert.equal(localDateKey(noon.toISOString()), '2026-11-28')
+  assert.equal(localDateKey(''), '')
+  assert.equal(localDateKey('not-a-date'), '')
 })
 
 test('security helpers block external JavaScript links and CSV formula injection', () => {

@@ -36,7 +36,7 @@ export type OperationAction =
   | { type: 'document.update'; documentId: string; status: DocumentStatus; reason: string; expiresAt: string | null }
   | { type: 'application.approve'; applicationId: string; note: string }
   | { type: 'application.reject'; applicationId: string; reason: string }
-  | { type: 'partnerApp.save'; config: Pick<PartnerAppConfig, 'mode' | 'projectId' | 'apiKey' | 'databaseId' | 'partnersCollection' | 'endpointUrl'> }
+  | { type: 'partnerApp.save'; config: Pick<PartnerAppConfig, 'mode' | 'projectId' | 'apiKey' | 'databaseId' | 'partnersCollection' | 'endpointUrl'> & { storageBucket?: string } }
   | { type: 'partnerApp.connected'; at: string }
   | { type: 'partnerApp.sync-result'; records: PartnerAppRecord[]; tickets?: PartnerAppTicket[]; documents?: PartnerAppDocument[]; at: string; silent?: boolean }
   | { type: 'partnerApp.tickets'; tickets: PartnerAppTicket[]; at: string }
@@ -50,6 +50,7 @@ export type OperationAction =
   | { type: 'partnerApp.write-result'; targetType: 'Application' | 'Partner' | 'Delivery'; targetId: string; recordId: string; ok: boolean; message: string; at: string; applicationStatus: string | null; accountStatus: string | null }
   | { type: 'notification.read'; notificationId: string }
   | { type: 'notification.read-all' }
+  | { type: 'history.prune'; before: string; at: string }
   | { type: 'settings.save'; settings: OperationsState['settings'] }
   | { type: 'admin.create'; name: string; email: string; title: string; role: AdminRole; sections: AdminSection[]; permissions: Permission[] }
   | { type: 'admin.update'; adminId: string; name: string; title: string; role: AdminRole; sections: AdminSection[]; permissions: Permission[] }
@@ -96,6 +97,7 @@ const permissionByAction: Partial<Record<OperationAction['type'], Permission>> =
   'delivery.sync-live-orders': 'read',
   'notification.read': 'read',
   'notification.read-all': 'read',
+  'history.prune': 'settings',
   'settings.save': 'settings',
   'admin.create': 'admin',
   'admin.update': 'admin',
@@ -949,7 +951,7 @@ function timeoutOffer(data: OperationsState, offerId: string, at: string) {
   fallbackAfterTimeout(data, offer.deliveryId, at)
 }
 
-function applyAction(data: OperationsState, action: OperationAction): { message: string; kind?: 'success' | 'info' | 'error' } {
+function applyAction(data: OperationsState, action: OperationAction): { message: string; kind?: 'success' | 'info' | 'error'; noChange?: boolean } {
   const at = new Date().toISOString()
   switch (action.type) {
     case 'delivery.create': {
@@ -1409,6 +1411,7 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       const projectId = action.config.projectId.trim()
       const apiKey = action.config.apiKey.trim()
       const databaseId = action.config.databaseId.trim() || '(default)'
+      const storageBucket = (action.config.storageBucket ?? data.partnerApp.storageBucket).trim()
       const partnersCollection = action.config.partnersCollection.trim().replace(/^\/+|\/+$/g, '')
       const endpointUrl = action.config.endpointUrl.trim()
       if (mode !== 'firestore' && mode !== 'endpoint') throw new Error('Choose a valid partner app connection type.')
@@ -1431,6 +1434,7 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
         projectId,
         apiKey,
         databaseId,
+        storageBucket,
         partnersCollection,
         endpointUrl,
         lastConnectedAt: sourceChanged ? null : previous.lastConnectedAt,
@@ -1484,10 +1488,14 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
     }
     case 'partnerApp.tickets': {
       if (!Array.isArray(action.tickets)) throw new Error('Partner support tickets were not valid.')
+      const previousTickets = JSON.stringify(data.partnerAppTickets)
+      const previousNotifications = JSON.stringify(data.notifications)
       const previousTicketIds = new Set(data.partnerAppTickets.map((ticket) => ticket.id))
       data.partnerAppTickets = action.tickets.slice(0, 1000)
       notifyNewTickets(data, previousTicketIds, at)
-      return { message: `${data.partnerAppTickets.length} support ticket${data.partnerAppTickets.length === 1 ? '' : 's'} synced.` }
+      const changed = previousTickets !== JSON.stringify(data.partnerAppTickets)
+        || previousNotifications !== JSON.stringify(data.notifications)
+      return { message: `${data.partnerAppTickets.length} support ticket${data.partnerAppTickets.length === 1 ? '' : 's'} synced.`, noChange: !changed }
     }
     case 'partnerApp.presence': {
       if (!Array.isArray(action.presences)) throw new Error('Partner presence data was not valid.')
@@ -1541,7 +1549,7 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       const availabilityBefore = data.partners.map((partner) => `${partner.id}:${partner.availability}`).join('\u0000')
       syncLinkedPartnerAvailability(data)
       const availabilityChanged = data.partners.map((partner) => `${partner.id}:${partner.availability}`).join('\u0000') !== availabilityBefore
-      if (!changed && !availabilityChanged) return { message: 'Partner presence unchanged.', kind: 'info' }
+      if (!changed && !availabilityChanged) return { message: 'Partner presence unchanged.', kind: 'info', noChange: true }
       return { message: 'Partner presence updated.', kind: 'info' }
     }
     case 'partnerApp.failed': {
@@ -1672,6 +1680,18 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
     case 'notification.read-all': {
       data.notifications.forEach((item) => { item.readAt ??= at })
       return { message: 'All notifications marked as read.', kind: 'info' }
+    }
+    case 'history.prune': {
+      const cutoff = Date.parse(action.before)
+      if (!Number.isFinite(cutoff)) throw new Error('Choose a valid archive cutoff date.')
+      const logsBefore = data.auditLogs.length
+      const notificationsBefore = data.notifications.length
+      data.auditLogs = data.auditLogs.filter((event) => new Date(event.timestamp).getTime() >= cutoff)
+      data.notifications = data.notifications.filter((item) => new Date(item.createdAt).getTime() >= cutoff)
+      const removed = (logsBefore - data.auditLogs.length) + (notificationsBefore - data.notifications.length)
+      if (!removed) return { message: 'No activity is old enough to prune.', kind: 'info', noChange: true }
+      audit(data, 'History archived', 'Settings', 'shared-workflow', `${logsBefore} logs · ${notificationsBefore} notifications`, `${data.auditLogs.length} logs · ${data.notifications.length} notifications`, `Removed activity older than ${action.before.slice(0, 10)}.`, action.at)
+      return { message: `${removed} old activity record${removed === 1 ? '' : 's'} pruned.` }
     }
     case 'settings.save': {
       const next = action.settings
@@ -1902,6 +1922,7 @@ export function appReducer(frame: AppFrame, action: OperationAction): AppFrame {
   const data = structuredClone(frame.data)
   try {
     const result = applyAction(data, action)
+    if (result.noChange) return frame
     const sequence = frame.sequence + 1
     return {
       data,

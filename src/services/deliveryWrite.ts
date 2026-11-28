@@ -11,7 +11,7 @@
  */
 
 import type { PartnerAppConfig } from '../domain/model.ts'
-import { decodeFirestoreFields, isRecord, PartnerAppRequestError, partnerAppCollectionDocumentEndpoint } from './partnerApp.ts'
+import { decodeFirestoreFields, fetchWithTimeout, isRecord, PartnerAppRequestError, partnerAppCollectionDocumentEndpoint } from './partnerApp.ts'
 import { encodeValue } from './partnerAppWrite.ts'
 import { resolvePartnerAppToken } from './firebaseAuth.ts'
 
@@ -37,7 +37,7 @@ async function requestDeliveryDocument(
 
   let response: Response
   try {
-    response = await fetch(url.toString(), {
+    response = await fetchWithTimeout(url.toString(), {
       method: 'PATCH',
       headers,
       // Without an update mask the PATCH creates or replaces the document,
@@ -45,7 +45,7 @@ async function requestDeliveryDocument(
       body: JSON.stringify({
         fields: Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, encodeValue(value)])),
       }),
-    })
+    }, 'delivery_app delivery update timed out after 20 seconds.')
   } catch (error) {
     throw new PartnerAppRequestError(
       `Could not reach delivery_app's deliveries collection.${error instanceof Error ? ` (${error.message})` : ''}`,

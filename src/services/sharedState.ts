@@ -1,5 +1,5 @@
 import type { OperationsState } from '../domain/model.ts'
-import { isRecord, PartnerAppRequestError, partnerAppCollectionDocumentEndpoint } from './partnerApp.ts'
+import { fetchWithTimeout, isRecord, PartnerAppRequestError, partnerAppCollectionDocumentEndpoint } from './partnerApp.ts'
 import { encodeValue } from './partnerAppWrite.ts'
 import { resolvePartnerAppToken } from './firebaseAuth.ts'
 
@@ -69,6 +69,12 @@ export interface SharedWorkflowDocument {
   revision: number
   updatedAt: string
   updatedBy: string
+  updateTime: string
+}
+
+export interface SharedWorkflowSaveResult {
+  revision: number
+  updateTime: string
 }
 
 /** Everything that must be shared by every administrator. */
@@ -122,7 +128,7 @@ async function readDocument(config: OperationsState['partnerApp'], token: string
   const headers: Record<string, string> = { Accept: 'application/json' }
   const accessToken = await resolvePartnerAppToken(token, config.apiKey)
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
-  const response = await fetch(url, { headers, cache: 'no-store' })
+  const response = await fetchWithTimeout(url, { headers, cache: 'no-store' }, 'Shared workflow state read timed out after 20 seconds.')
   if (response.status === 404) return null
   if (!response.ok) throw new PartnerAppRequestError(`Shared workflow state could not be loaded (HTTP ${response.status}).`, url)
   const body: unknown = await response.json()
@@ -140,6 +146,7 @@ async function readDocument(config: OperationsState['partnerApp'], token: string
     revision: decodeInteger(body.fields.revision, 0),
     updatedAt: decodeString(body.fields.updatedAt),
     updatedBy: decodeString(body.fields.updatedBy),
+    updateTime: typeof body.updateTime === 'string' ? body.updateTime : '',
   }
 }
 
@@ -151,6 +158,7 @@ export async function loadSharedWorkflow(config: OperationsState['partnerApp'], 
     revision: document.revision,
     updatedAt: document.updatedAt,
     updatedBy: document.updatedBy,
+    updateTime: document.updateTime,
   }
 }
 
@@ -192,17 +200,22 @@ export async function saveSharedWorkflow(
   state: OperationsState,
   updatedBy: string,
   keepalive = false,
-): Promise<number> {
+  expectedUpdateTime?: string | null,
+): Promise<SharedWorkflowSaveResult> {
   const payload = JSON.stringify(toSharedPayload(state))
   if (new Blob([payload]).size > 900_000) {
     throw new Error('Shared workflow state is too large for one Firestore document. Archive older audit history before continuing.')
   }
-  const url = partnerAppCollectionDocumentEndpoint(config, COLLECTION, DOCUMENT)
+  const url = new URL(partnerAppCollectionDocumentEndpoint(config, COLLECTION, DOCUMENT))
+  if (expectedUpdateTime !== undefined) {
+    if (expectedUpdateTime) url.searchParams.set('currentDocument.updateTime', expectedUpdateTime)
+    else url.searchParams.set('currentDocument.exists', 'false')
+  }
   const headers: Record<string, string> = { Accept: 'application/json', 'Content-Type': 'application/json' }
   const accessToken = await resolvePartnerAppToken(token, config.apiKey)
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
   const revision = Date.now()
-  const response = await fetch(url, {
+  const response = await fetchWithTimeout(url.toString(), {
     method: 'PATCH',
     headers,
     keepalive,
@@ -214,7 +227,7 @@ export async function saveSharedWorkflow(
         updatedBy: encodeValue(updatedBy),
       },
     }),
-  })
+  }, 'Shared workflow state save timed out after 20 seconds.')
   if (!response.ok) {
     let detail = ''
     try {
@@ -223,7 +236,20 @@ export async function saveSharedWorkflow(
     } catch {
       // The error response had no JSON body.
     }
-    throw new PartnerAppRequestError(`Shared workflow state could not be saved (HTTP ${response.status})${detail}.`, url)
+    const conflict = response.status === 409 || response.status === 412
+    throw new PartnerAppRequestError(
+      conflict
+        ? 'Another administrator saved changes first. Refresh the console before retrying so those changes are not overwritten.'
+        : `Shared workflow state could not be saved (HTTP ${response.status})${detail}.`,
+      url.toString(),
+    )
   }
-  return revision
+  let updateTime = ''
+  try {
+    const body: unknown = await response.json()
+    if (isRecord(body) && typeof body.updateTime === 'string') updateTime = body.updateTime
+  } catch {
+    // The update succeeded; a missing response body only affects the next precondition.
+  }
+  return { revision, updateTime }
 }

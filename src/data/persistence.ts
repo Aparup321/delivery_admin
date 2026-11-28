@@ -125,7 +125,7 @@ function normalizeSavedState(parsed: OperationsState): OperationsState {
       ? parsed.partnerAppDocuments.map((document) => ({
           ...document,
           files: Array.isArray(document.files)
-            ? document.files.map((file) => ({ ...file, documentNumber: file.documentNumber ?? null }))
+            ? document.files.map((file) => ({ ...file, storagePath: file.storagePath ?? null, documentNumber: file.documentNumber ?? null }))
             : [],
         }))
       : [],

@@ -5,6 +5,7 @@ import { getPartnerEligibility, isLivePartnerApproved, livePresenceState } from 
 import { Button, Dialog, EmptyState, formatDate, Icon, PageHeading, Panel, PanelHeading, StatusBadge } from '../components/ui'
 import { readPartnerAppToken, syncPartnerAppRecords } from '../services/partnerApp'
 import { hasFirebaseAdminSession } from '../services/firebaseAuth'
+import { describeSyncError } from '../services/firestoreQuota'
 import { useOperations } from '../state/OperationsProvider'
 
 interface Props {
@@ -91,7 +92,7 @@ export function AssignmentPage({ data, delivery, open }: Props) {
       const records = await syncPartnerAppRecords(data.partnerApp, readPartnerAppToken())
       dispatch({ type: 'partnerApp.sync-result', records, at: new Date().toISOString(), silent: true })
     } catch (error) {
-      setRefreshError(error instanceof Error ? error.message : 'Partner availability could not be refreshed.')
+      setRefreshError(describeSyncError(error, 'Partner availability could not be refreshed.', data.partnerApp.projectId))
     } finally {
       setRefreshingPartners(false)
     }
@@ -114,7 +115,7 @@ export function AssignmentPage({ data, delivery, open }: Props) {
       })
       .catch((error) => {
         if (!active) return
-        setRefreshError(error instanceof Error ? error.message : 'Partner availability could not be refreshed.')
+        setRefreshError(describeSyncError(error, 'Partner availability could not be refreshed.', data.partnerApp.projectId))
       })
       .finally(() => {
         if (active) setRefreshingPartners(false)

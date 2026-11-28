@@ -25,6 +25,35 @@ interface MapPreviewProps {
 }
 
 const DEFAULT_CENTER: L.LatLngTuple = [22.5726, 88.3639]
+const ROUTE_API_BASE = (import.meta.env?.VITE_ROUTE_API_BASE ?? 'https://router.project-osrm.org').replace(/\/+$/, '')
+const routeCache = new Map<string, L.LatLngTuple[] | null>()
+const ROUTE_CACHE_LIMIT = 40
+
+function routeKey(pickup: MapPoint, drop: MapPoint) {
+  return `${pickup.latitude.toFixed(4)},${pickup.longitude.toFixed(4)};${drop.latitude.toFixed(4)},${drop.longitude.toFixed(4)}`
+}
+
+async function fetchRoadRoute(pickup: MapPoint, drop: MapPoint, signal: AbortSignal): Promise<L.LatLngTuple[] | null> {
+  const url = `${ROUTE_API_BASE}/route/v1/driving/${pickup.longitude},${pickup.latitude};${drop.longitude},${drop.latitude}?overview=full&geometries=geojson`
+  const response = await fetch(url, { signal })
+  if (!response.ok) return null
+  const payload: unknown = await response.json()
+  const coordinates = (payload as { routes?: Array<{ geometry?: { coordinates?: unknown } }> })
+    ?.routes?.[0]?.geometry?.coordinates
+  if (!Array.isArray(coordinates)) return null
+  const line = coordinates
+    .filter((value): value is [number, number] => Array.isArray(value) && value.length >= 2 && Number.isFinite(value[0]) && Number.isFinite(value[1]))
+    .map(([longitude, latitude]) => [latitude, longitude] as L.LatLngTuple)
+  if (line.length >= 2) {
+    routeCache.set(routeKey(pickup, drop), line)
+    if (routeCache.size > ROUTE_CACHE_LIMIT) {
+      const oldest = routeCache.keys().next().value
+      if (oldest) routeCache.delete(oldest)
+    }
+    return line
+  }
+  return null
+}
 
 /** Only Web Mercator-safe coordinates can be rendered by Leaflet. */
 function pointLatLng(point: MapPoint): L.LatLng | null {
@@ -103,6 +132,7 @@ export function MapPreview({
   const [ready, setReady] = useState(false)
   const [mapVersion, setMapVersion] = useState(0)
   const [follow, setFollow] = useState(Boolean(followPointId))
+  const [roadRoute, setRoadRoute] = useState<L.LatLngTuple[] | null>(null)
   const interactive = Boolean(onMapClick)
 
   useEffect(() => {
@@ -112,6 +142,34 @@ export function MapPreview({
   useEffect(() => {
     pointsRef.current = points
   }, [points])
+
+  const pickupPoint = points.find((point) => point.kind === 'pickup')
+  const dropPoint = points.find((point) => point.kind === 'drop')
+  const currentRouteKey = pickupPoint && dropPoint ? routeKey(pickupPoint, dropPoint) : ''
+
+  useEffect(() => {
+    if (!pickupPoint || !dropPoint || !currentRouteKey || interactive) {
+      setRoadRoute(null)
+      return
+    }
+    const cached = routeCache.get(currentRouteKey)
+    if (cached) {
+      setRoadRoute(cached)
+      return
+    }
+    const controller = new AbortController()
+    setRoadRoute(null)
+    void fetchRoadRoute(pickupPoint, dropPoint, controller.signal)
+      .then((line) => {
+        if (!controller.signal.aborted) setRoadRoute(line)
+      })
+      .catch(() => {
+        // Straight pickup→drop fallback remains visible.
+      })
+    return () => controller.abort()
+    // Coordinates are captured by currentRouteKey; objects may be recreated.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentRouteKey, interactive])
 
   useEffect(() => {
     setFollow(Boolean(followPointId))
@@ -207,6 +265,29 @@ export function MapPreview({
       .map((point) => ({ point, latlng: pointLatLng(point) }))
       .filter((entry): entry is { point: MapPoint; latlng: L.LatLng } => Boolean(entry.latlng))
 
+    const pickup = valid.find((entry) => entry.point.kind === 'pickup')
+    const drop = valid.find((entry) => entry.point.kind === 'drop')
+    if (pickup && drop) {
+      const line = roadRoute && roadRoute.length >= 2 ? roadRoute : [pickup.latlng, drop.latlng]
+      // White casing keeps the route readable over busy map tiles.
+      L.polyline(line, {
+        color: '#ffffff',
+        weight: 6,
+        opacity: 0.72,
+        interactive: false,
+        className: 'osm-route-casing',
+      }).addTo(layer)
+      L.polyline(line, {
+        color: '#713CE0',
+        weight: 3,
+        opacity: 0.82,
+        dashArray: '8 9',
+        lineCap: 'round',
+        interactive: false,
+        className: 'osm-route-line',
+      }).addTo(layer)
+    }
+
     for (const { point, latlng } of valid) {
       const color = markerColor(point.kind)
       const kind = markerKind(point.kind)
@@ -269,7 +350,7 @@ export function MapPreview({
       })
       dot.addTo(layer)
     }
-  }, [pointsKey, ready, mapVersion, interactive])
+  }, [pointsKey, ready, mapVersion, interactive, roadRoute])
 
   // Fit once when the first usable points arrive. Later coordinate updates
   // (live GPS, a placed pin) must not yank the viewport away from the operator.
