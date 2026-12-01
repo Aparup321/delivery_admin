@@ -41,6 +41,17 @@ export function deliveryPaymentLabel(
   return amount == null ? mode : `${mode} · ₹${amount.toLocaleString('en-IN')}`
 }
 
+/**
+ * Completed deliveries are terminal. A delivery cancelled by its partner is
+ * intentionally reassignable; a customer/admin cancellation stays closed.
+ */
+export function canAssignDelivery(
+  delivery: Pick<Delivery, 'status' | 'cancelledByPartner'>,
+) {
+  return delivery.status !== 'Completed'
+    && (delivery.status !== 'Cancelled' || delivery.cancelledByPartner === true)
+}
+
 /** A partner can accept nearby work after delivering outside their home area. */
 const CURRENT_AREA_RADIUS_KM = 12
 const CURRENT_LOCATION_MAX_AGE_MS = 2 * 60 * 60_000

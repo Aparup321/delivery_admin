@@ -26,7 +26,7 @@ const LIVE_ACTIVE_STATUSES = [
 ]
 
 const statusColors: Record<string, string> = {
-  'In Transit': '#713CE0', Assigned: '#946ce8', Unassigned: '#9b98a4', Pending: '#e5a330', Delayed: '#d94f5c', Completed: '#29956f', Cancelled: '#777482',
+  'In Transit': '#713CE0', Assigned: '#946ce8', Unassigned: '#9b98a4', Pending: '#e5a330', Delayed: '#d94f5c', Completed: '#29956f', Cancelled: '#c84c58',
 }
 
 function deliveryStatusCounts(deliveries: Delivery[]) {

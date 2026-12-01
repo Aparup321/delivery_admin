@@ -419,6 +419,9 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
     const withdrawn = order.withdrawn
       && delivery?.status !== 'Completed'
       && delivery?.status !== 'Cancelled'
+    const partnerCancelled = order.nativeStatus === 'cancelled'
+      && !withdrawn
+      && order.events.some((event) => event.status === 'cancelled')
     const nextStatus: DeliveryStatus = withdrawn ? 'Unassigned' : localStatusFromLive(order)
     let localChanged = false
 
@@ -469,6 +472,11 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
       delivery.liveStatus = order.rejected ? 'rejected' : order.nativeStatus
       delivery.publicationStatus = 'Published'
       delivery.publishError = null
+      if (order.nativeStatus !== 'cancelled' && delivery.cancelledByPartner) {
+        delivery.cancelledByPartner = false
+        delivery.cancellationReason = null
+        localChanged = true
+      }
       if (!shouldKeepDelay && delivery.status !== nextStatus) {
         delivery.status = nextStatus
         localChanged = true
@@ -570,9 +578,18 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
         releaseAssignment(data, activeAssignment.id, `Cancelled in delivery_app${order.cancellationReason ? `: ${order.cancellationReason}` : ''}`, at)
         localChanged = true
       }
+      delivery.assignmentId = null
+      delivery.statusBeforeDelay = null
+      delivery.delayReason = null
+      delivery.cancelledByPartner = partnerCancelled
+      delivery.cancellationReason = order.cancellationReason?.trim() || (partnerCancelled ? 'Cancelled by the partner in delivery_app' : null)
       if (delivery.status !== 'Cancelled') {
         delivery.status = 'Cancelled'
         localChanged = true
+      }
+      if (partnerCancelled && previousLiveStatus !== 'cancelled') {
+        notify(data, 'Unassigned Delivery', 'Partner cancelled delivery', `${order.displayId} was cancelled${livePartner ? ` by ${livePartner.name}` : ''}${order.cancellationReason ? `: ${order.cancellationReason}` : '.'} Reassign the delivery.`, `/admin/deliveries/${delivery.id}/assign`, delivery.id, at)
+        audit(data, 'Delivery status changed', 'Delivery', delivery.id, previousStatus ?? 'Assigned', 'Cancelled · reassignable', order.cancellationReason || 'The partner cancelled the delivery in delivery_app.', at)
       }
     } else if (livePartner) {
       if (!activeAssignment) {
@@ -843,6 +860,9 @@ function syncLiveDeliveries(
       delivery.status = 'Cancelled'
       delivery.statusBeforeDelay = null
       delivery.delayReason = null
+      delivery.assignmentId = null
+      delivery.cancelledByPartner = false
+      delivery.cancellationReason = live.cancellationReason
       if (assignment?.status === 'Active') {
         releaseAssignment(data, assignment.id, `Cancelled in the partner app${live.cancellationReason ? `: ${live.cancellationReason}` : ''}`, at)
       }
@@ -891,7 +911,9 @@ function assignPartner(data: OperationsState, deliveryId: string, partnerId: str
   const delivery = findDelivery(data, deliveryId)
   const partner = findPartner(data, partnerId)
   if (delivery.status === 'Completed') throw new Error('Completed deliveries cannot be reassigned.')
-  if (delivery.status === 'Cancelled') throw new Error('Cancelled deliveries cannot be assigned.')
+  if (delivery.status === 'Cancelled' && delivery.cancelledByPartner !== true) {
+    throw new Error('Cancelled deliveries cannot be assigned.')
+  }
   const previous = data.assignments.find((assignment) => assignment.deliveryId === deliveryId && assignment.status === 'Active')
   if (previous?.partnerId === partnerId) throw new Error(`${partner.name} is already assigned to ${delivery.id}.`)
   if (previous && (delivery.status === 'In Transit'
@@ -900,6 +922,7 @@ function assignPartner(data: OperationsState, deliveryId: string, partnerId: str
   }
   const eligibility = getPartnerEligibility(data, partner, delivery, new Date(at).getTime())
   if (!eligibility.eligible) throw new Error(`${partner.name} is ineligible: ${eligibility.reasons.join('; ')}.`)
+  const reassigningCancelled = delivery.cancelledByPartner === true
 
   if (previous) {
     const previousPartner = findPartner(data, previous.partnerId)
@@ -922,6 +945,11 @@ function assignPartner(data: OperationsState, deliveryId: string, partnerId: str
   }
   data.assignments.unshift(assignment)
   delivery.assignmentId = assignment.id
+  delivery.cancelledByPartner = false
+  delivery.cancellationReason = null
+  if (reassigningCancelled) {
+    delivery.milestones = DELIVERY_MILESTONES.map((name) => ({ name, completedAt: null, completedBy: null }))
+  }
   if (delivery.status !== 'Delayed') {
     if (!delivery.milestones[0]?.completedAt) {
       delivery.milestones[0] = { name: DELIVERY_MILESTONES[0], completedAt: at, completedBy: partner.name }
@@ -1208,7 +1236,10 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       if (delivery.status === 'Cancelled') throw new Error('This delivery is already cancelled.')
       const previous = delivery.status
       if (delivery.assignmentId) releaseAssignment(data, delivery.assignmentId, `Cancelled: ${action.reason.trim()}`, at)
+      delivery.assignmentId = null
       delivery.status = 'Cancelled'
+      delivery.cancelledByPartner = false
+      delivery.cancellationReason = action.reason.trim()
       delivery.statusBeforeDelay = null
       for (const offer of activeOffers(data, delivery.id)) {
         offer.status = 'Cancelled'

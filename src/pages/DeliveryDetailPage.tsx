@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { userCan } from '../domain/admin'
 import { DELIVERY_MILESTONES, type Delivery, type OperationsState } from '../domain/model'
 import { hasServiceAreaCoordinate, serviceAreaCoordinate } from '../domain/serviceAreas'
-import { deliveryPaymentAmount, deliveryPaymentLabel } from '../domain/operations'
+import { deliveryPaymentAmount, deliveryPaymentLabel, canAssignDelivery } from '../domain/operations'
 import { MapPreview } from '../components/MapPreview'
 import { Button, ConfirmDialog, formatDate, Icon, Panel, PanelHeading, StatusBadge } from '../components/ui'
 import { useOperations } from '../state/OperationsProvider'
@@ -41,6 +41,7 @@ export function DeliveryDetailPage({ data, delivery, open }: Props) {
   const localAccepts = Boolean(delivery.liveStatus && !['assigned', 'rejected', 'cancelled'].includes(delivery.liveStatus))
   const nextMilestone = delivery.milestones.findIndex((milestone) => !milestone.completedAt)
   const isTerminal = delivery.status === 'Completed' || delivery.status === 'Cancelled'
+  const canReassign = canAssignDelivery(delivery)
   const canOperate = userCan(frame.data.user, 'assignment')
   const canManage = userCan(frame.data.user, 'delivery-management')
   const partnerAccepted = Boolean(currentAssignment && (delivery.status === 'In Transit' || liveAccepts || localAccepts))
@@ -61,7 +62,7 @@ export function DeliveryDetailPage({ data, delivery, open }: Props) {
   return <div className="page-stack detail-page">
     <div className="detail-action-bar">
       <div className="detail-state"><span className="record-id-large">{delivery.id}</span><StatusBadge status={liveDelivery?.status ?? delivery.status} />{liveDelivery && <span className="source-tag source-live"><i />Live delivery_app status</span>}<span className="created-label">Created {formatDate(delivery.createdAt)}</span></div>
-      <div className="detail-actions"><Button size="small" variant="secondary" onClick={() => open(`/admin/deliveries/${delivery.id}/assign`)} disabled={!canOperate || isTerminal || partnerAccepted} title={partnerAccepted ? 'The partner has already accepted this delivery.' : !canOperate ? 'Read-only operational access' : undefined}><Icon name="route" size={15} />{currentAssignment ? 'Reassign' : 'Assign partner'}</Button>
+      <div className="detail-actions"><Button size="small" variant="secondary" onClick={() => open(`/admin/deliveries/${delivery.id}/assign`)} disabled={!canOperate || !canReassign || partnerAccepted} title={partnerAccepted ? 'The partner has already accepted this delivery.' : !canReassign ? 'This delivery cannot be assigned.' : !canOperate ? 'Read-only operational access' : undefined}><Icon name="route" size={15} />{currentAssignment ? 'Reassign' : delivery.cancelledByPartner ? 'Reassign cancelled order' : 'Assign partner'}</Button>
         {canRemovePartner && <Button size="small" variant="quiet" onClick={() => setDialog('remove')}>Remove partner</Button>}
         {delivery.status === 'Delayed' ? <Button size="small" onClick={() => setDialog('resolve')} disabled={!canManage}>Resolve delay</Button> : <Button size="small" onClick={() => setDialog('delay')} disabled={!canManage || isTerminal}>Mark delayed</Button>}
         <Button size="small" variant="danger" onClick={() => setDialog('cancel')} disabled={!canManage || isTerminal}>Cancel delivery</Button>
@@ -70,6 +71,7 @@ export function DeliveryDetailPage({ data, delivery, open }: Props) {
 
     {delivery.publicationStatus && delivery.publicationStatus !== 'Published' && <div className={`soft-notice ${delivery.publicationStatus === 'Failed' ? 'error-notice' : ''}`}><Icon name={delivery.publicationStatus === 'Failed' ? 'alert' : 'info'} size={15} /><span>{delivery.publicationStatus === 'Not linked' ? 'This partner is not linked to delivery_app, so no order was sent.' : delivery.publicationStatus === 'Pending' ? 'Publishing this order to delivery_app…' : `Publishing failed${delivery.publishError ? `: ${delivery.publishError}` : '.'}`}</span>{delivery.publicationStatus === 'Failed' && <Button size="small" variant="quiet" onClick={retryPartnerAppWrites}>Retry publish</Button>}</div>}
     {delivery.status === 'Delayed' && <div className="exception-banner"><Icon name="alert" size={17} /><div><strong>Delivery delayed · underlying milestone preserved</strong><span>{delivery.delayReason || 'No reason recorded.'} · Current progress: {delivery.milestones.filter((item) => item.completedAt).length} of 6 milestones</span></div></div>}
+    {delivery.cancelledByPartner && <div className="soft-notice"><Icon name="alert" size={15} /><span><strong>Partner cancelled this delivery.</strong>{delivery.cancellationReason ? ` ${delivery.cancellationReason}.` : ''} It is ready to be reassigned from the assignment screen.</span></div>}
     {assignedPartner?.needsOperationalReview && <div className="exception-banner exception-review"><Icon name="shield" size={17} /><div><strong>Partner requires an operational review</strong><span>The partner’s availability changed while this assignment was active. Assignment history is preserved; review the operational handoff.</span></div></div>}
 
     <div className="detail-main-grid">

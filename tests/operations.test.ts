@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createDemoState } from '../src/domain/seed.ts'
-import { getPartnerEligibility, hasPartnerAccepted, livePresenceState, liveServiceAreas, nextPartnerId, vehicleCanCarry, deliveryPaymentLabel } from '../src/domain/operations.ts'
+import { getPartnerEligibility, hasPartnerAccepted, livePresenceState, liveServiceAreas, nextPartnerId, vehicleCanCarry, deliveryPaymentLabel, canAssignDelivery } from '../src/domain/operations.ts'
 import { buildKycQueue, documentTracksExpiry, liveApplicationStatus, liveDocumentsBlocked, partnerVerification } from '../src/domain/kyc.ts'
 import { appReducer, type AppFrame, type OperationAction } from '../src/state/operationsReducer.ts'
 import { loadOperationsState, saveOperationsState } from '../src/data/persistence.ts'
@@ -418,6 +418,9 @@ test('cancellation requires a reason, preserves assignment history, and releases
   frame = apply(frame, { type: 'delivery.cancel', deliveryId: 'DLV-1046', reason: 'Demo cancellation test' })
   expectSuccess(frame)
   assert.equal(frame.data.deliveries.find((item) => item.id === 'DLV-1046')?.status, 'Cancelled')
+  assert.equal(frame.data.deliveries.find((item) => item.id === 'DLV-1046')?.assignmentId, null)
+  assert.equal(frame.data.deliveries.find((item) => item.id === 'DLV-1046')?.cancellationReason, 'Demo cancellation test')
+  assert.equal(canAssignDelivery(frame.data.deliveries.find((item) => item.id === 'DLV-1046')!), false)
   assert.equal(frame.data.assignments.find((item) => item.id === assignmentId)?.status, 'Released')
   assert.equal(frame.data.partners.find((item) => item.id === 'DP-0187')?.availability, 'Available')
 })
@@ -2045,6 +2048,68 @@ test('live orders are imported into the admin queue, block reassignment after ac
   assert.equal(rejected.data.deliveries.find((item) => item.id === 'live-order-1')?.status, 'Unassigned')
   assert.equal(rejected.data.assignments.some((item) => item.deliveryId === 'live-order-1' && item.status === 'Active'), false)
   assert.ok(rejected.data.notifications.some((item) => item.category === 'Partner Rejected Offer' && item.relatedRecordId === 'live-order-1'))
+})
+
+test('a partner-cancelled live order stays cancelled and can be reassigned from the same record', () => {
+  let frame = identifyMainAdmin(frameWithDemo())
+  frame = apply(frame, {
+    type: 'partnerApp.sync-result',
+    at: '2026-11-22T08:00:00.000Z',
+    records: [{
+      id: 'live-cancel-rider', partnerId: null, name: 'Cancel Rider', phone: '+91 90000 04222',
+      email: null, vehicle: 'Bike', status: 'active', applicationStatus: 'approved', isOnline: true,
+      serviceAreas: ['New Town'], updatedAt: '2026-11-22T07:50:00.000Z',
+      fields: { registrationNumber: 'WB1234' }, syncedAt: '2026-11-22T08:00:00.000Z',
+    }],
+  })
+  expectSuccess(frame)
+  const partner = frame.data.partners.find((item) => item.partnerAppUid === 'live-cancel-rider')!
+  const order = {
+    id: 'live-cancel-order', displayId: '#LIVE-CANCEL', partnerUid: 'live-cancel-rider', partnerName: 'Cancel Rider',
+    nativeStatus: 'assigned', withdrawn: false, category: 'Grocery' as const,
+    pickup: { name: 'New Town', address: 'New Town', latitude: 22.58, longitude: 88.46 },
+    destination: { name: 'Salt Lake', address: 'Salt Lake', latitude: 22.57, longitude: 88.41 },
+    distanceKm: 4.2, etaMinutes: 22, earnings: 85, itemCount: 2, paymentMode: 'Prepaid' as const,
+    note: null, dropOtp: '4321', requestedAt: '2026-11-22T08:00:00.000Z', acceptedAt: null,
+    completedAt: null, updatedAt: '2026-11-22T08:00:00.000Z', cancellationReason: null,
+    events: [] as Array<{ status: string; at: string }>, rejected: false,
+  }
+  const synced = apply(frame, { type: 'delivery.sync-live-orders', at: '2026-11-22T08:00:05.000Z', orders: [order] })
+  const accepted = apply(synced, {
+    type: 'delivery.sync-live-orders',
+    at: '2026-11-22T08:01:00.000Z',
+    orders: [{ ...order, nativeStatus: 'accepted', acceptedAt: '2026-11-22T08:01:00.000Z', events: [{ status: 'accepted', at: '2026-11-22T08:01:00.000Z' }] }],
+  })
+  const cancelled = apply(accepted, {
+    type: 'delivery.sync-live-orders',
+    at: '2026-11-22T08:02:00.000Z',
+    orders: [{
+      ...order,
+      nativeStatus: 'cancelled',
+      cancellationReason: 'Customer unreachable',
+      completedAt: '2026-11-22T08:02:00.000Z',
+      events: [
+        { status: 'accepted', at: '2026-11-22T08:01:00.000Z' },
+        { status: 'cancelled', at: '2026-11-22T08:02:00.000Z' },
+      ],
+    }],
+  })
+  const delivery = cancelled.data.deliveries.find((item) => item.id === 'live-cancel-order')!
+  assert.equal(delivery.status, 'Cancelled')
+  assert.equal(delivery.cancelledByPartner, true)
+  assert.equal(delivery.cancellationReason, 'Customer unreachable')
+  assert.equal(delivery.assignmentId, null)
+  assert.equal(canAssignDelivery(delivery), true)
+  assert.equal(cancelled.data.assignments.some((item) => item.deliveryId === delivery.id && item.status === 'Active'), false)
+  assert.ok(cancelled.data.notifications.some((item) => item.category === 'Unassigned Delivery' && item.relatedRecordId === delivery.id))
+
+  const reassigned = apply(cancelled, { type: 'delivery.assign', deliveryId: delivery.id, partnerId: partner.id })
+  expectSuccess(reassigned)
+  const reassignedDelivery = reassigned.data.deliveries.find((item) => item.id === delivery.id)!
+  assert.equal(reassignedDelivery.status, 'Assigned')
+  assert.equal(reassignedDelivery.cancelledByPartner, false)
+  assert.equal(reassignedDelivery.cancellationReason, null)
+  assert.ok(reassigned.data.assignments.some((item) => item.deliveryId === delivery.id && item.status === 'Active'))
 })
 
 test('unassigning a published offer withdraws it from delivery_app before acceptance', () => {

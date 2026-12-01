@@ -96,6 +96,10 @@ export interface Delivery {
   statusBeforeDelay: Exclude<DeliveryStatus, 'Delayed' | 'Cancelled' | 'Completed'> | null
   delayReason: string | null
   assignmentId: string | null
+  /** True when the assigned partner cancelled after acceptance; the order can be reassigned. */
+  cancelledByPartner?: boolean
+  /** Latest cancellation reason from the console or partner app. */
+  cancellationReason?: string | null
   milestones: DeliveryMilestone[]
   /** Job type shown in the partner app; defaults to Grocery when absent. */
   category?: 'Grocery' | 'Restaurant'
