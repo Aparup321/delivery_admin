@@ -1,4 +1,4 @@
-import { adminUserFromAccount, normalizeAdminAccess, normalizeAdminEmail, userCan } from '../domain/admin.ts'
+import { adminUserFromAccount, normalizeAdminAccess, normalizeAdminEmail, userCan, userCanReadNotification } from '../domain/admin.ts'
 import { createDropOtp } from '../domain/estimates.ts'
 import { DELIVERY_MILESTONES, type AdminAccount, type AdminRole, type AdminSection, type Assignment, type AuditEventType, type AuditLogEntry, type Delivery, type DeliveryMilestoneName, type DeliveryStatus, type DocumentStatus, type LiveOrderSnapshot, type NotificationCategory, type OperationsState, type Partner, type PartnerAppConfig, type PartnerAppDocument, type PartnerAppRecord, type PartnerAppTicket, type PartnerApplication, type PartnerDocumentReview, type PartnerPresence, type Permission } from '../domain/model.ts'
 import { createDemoState } from '../domain/seed.ts'
@@ -97,7 +97,7 @@ const permissionByAction: Partial<Record<OperationAction['type'], Permission>> =
   'delivery.sync-live-orders': 'read',
   'notification.read': 'read',
   'notification.read-all': 'read',
-  'history.prune': 'settings',
+  'history.prune': 'admin',
   'settings.save': 'settings',
   'admin.create': 'admin',
   'admin.update': 'admin',
@@ -1748,11 +1748,14 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
     case 'notification.read': {
       const notification = data.notifications.find((item) => item.id === action.notificationId)
       if (!notification) throw new Error('Notification could not be found.')
+      if (!userCanReadNotification(data.user, notification.category)) throw new Error('Your account cannot read this notification.')
       notification.readAt ??= at
       return { message: 'Notification marked as read.', kind: 'info' }
     }
     case 'notification.read-all': {
-      data.notifications.forEach((item) => { item.readAt ??= at })
+      data.notifications.forEach((item) => {
+        if (userCanReadNotification(data.user, item.category)) item.readAt ??= at
+      })
       return { message: 'All notifications marked as read.', kind: 'info' }
     }
     case 'history.prune': {

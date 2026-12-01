@@ -456,7 +456,7 @@ export function PartnerProfilePage({ data, open, partnerId, initialDocumentId }:
             detail={liveDocumentRecord ? 'Submitted from delivery_app · reviewed in KYC Review' : 'Admin document records'}
             action={docs.length > 0 ? <label className="inline-filter"><span className="sr-only">Filter document status</span><select value={documentFilter} onChange={(event) => setDocumentFilter(event.target.value)}><option>All</option><option>Missing</option><option>Submitted</option><option>Under Review</option><option>Verified</option><option>Rejected</option><option>Expired</option></select></label> : undefined}
           />
-          {liveDocumentRecord && <>
+          {liveDocumentRecord && canReviewDocuments && <>
             <div className="document-source-label">delivery_app submissions</div>
             <div className="document-list">{submittedLiveDocs.map((file) => {
               const number = partnerDocumentNumber(file, liveRecord)
@@ -477,6 +477,7 @@ export function PartnerProfilePage({ data, open, partnerId, initialDocumentId }:
             })}{submittedLiveDocs.length === 0 && <EmptyState title="No documents submitted" detail="delivery_app has not submitted file or number details for this account yet." />}</div>
             {missingLiveKeys.length > 0 && <div className="soft-notice"><Icon name="alert" size={15} /><span>Missing required KYC: {missingLiveKeys.map(documentLabel).join(', ')}. Review and record these in KYC Review.</span></div>}
           </>}
+          {liveDocumentRecord && !canReviewDocuments && <div className="notification-history-note"><Icon name="lock" size={14} />KYC document numbers and files require the Document review permission. Ask a main administrator for access.</div>}
           {docs.length > 0 && <>
             {liveDocumentRecord && <div className="document-source-label">Admin document records</div>}
             <div className="document-list">{filteredDocs.map((item) => <div className="document-row" key={item.id}>

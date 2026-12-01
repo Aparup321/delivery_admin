@@ -14,7 +14,8 @@ import {
 } from '../domain/kyc'
 import { Button, Dialog, EmptyState, formatDate, Icon, initials, Panel, StatusBadge } from '../components/ui'
 import { SecureDocumentLink } from '../components/SecureDocumentLink'
-import { beginFirebaseDataConnection } from '../auth/adminSession'
+import { beginFirebaseDataConnection, readDemoAdminSession } from '../auth/adminSession'
+import { demoWritesBlocked } from '../config/firebase'
 import { liveServiceAreas } from '../domain/operations'
 import { readPartnerAppToken, syncPartnerAppDocuments, syncPartnerAppRecords, writePartnerDocumentReview } from '../services/partnerApp'
 import { hasFirebaseAdminSession } from '../services/firebaseAuth'
@@ -22,6 +23,10 @@ import { clearQuotaBlock, describeSyncError } from '../services/firestoreQuota'
 import { useOperations } from '../state/OperationsProvider'
 
 type StatusFilter = 'Needs review' | 'KYC pending' | 'All' | 'Approved' | 'Rejected'
+
+function liveWritesAllowed() {
+  return !(demoWritesBlocked && Boolean(readDemoAdminSession()))
+}
 
 function vehicleIcon(vehicle: string): 'bike' | 'scooter' | 'van' | 'route' {
   const normalized = vehicle.toLowerCase()
@@ -87,7 +92,7 @@ export function ApplicationReviewDialog({ application, initialDecision, document
   const [decision, setDecision] = useState<'Approved' | 'Rejected'>(initialDecision)
   const [note, setNote] = useState('')
   const isRejected = decision === 'Rejected'
-  const isAdmin = userCan(frame.data.user, 'application-review')
+  const isAdmin = userCan(frame.data.user, 'application-review') && liveWritesAllowed()
   const requiredDocuments = frame.data.settings.requiredDocuments
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -128,7 +133,7 @@ export function LiveApplicationReviewDialog({ record, application, linkedPartner
   const [decision, setDecision] = useState<'Approved' | 'Rejected'>(initialDecision)
   const [note, setNote] = useState('')
   const isRejected = decision === 'Rejected'
-  const isAdmin = userCan(frame.data.user, 'application-review')
+  const isAdmin = userCan(frame.data.user, 'application-review') && liveWritesAllowed()
   const partnerDetails = partnerTextDetails(record, documents)
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -244,7 +249,7 @@ export function KycApplicationDetailsDialog({ item, application, record, documen
     : documents.length
   const phone = record?.phone ?? application?.maskedPhone ?? null
   const email = record?.email ?? application?.maskedEmail ?? null
-  const canReviewDocuments = userCan(frame.data.user, 'document-review') && hasFirebaseAdminSession()
+  const canReviewDocuments = userCan(frame.data.user, 'document-review') && hasFirebaseAdminSession() && liveWritesAllowed()
   const [reviewing, setReviewing] = useState<{ key: string; status: 'Verified' | 'Rejected'; expiresAt: string; note: string } | null>(null)
   const [reviewBusy, setReviewBusy] = useState(false)
   const [reviewError, setReviewError] = useState('')
@@ -385,7 +390,7 @@ export function KycReviewPage({ data, open }: { data: OperationsState; open: (pa
   const [details, setDetails] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const pageSize = 10
-  const canReview = userCan(frame.data.user, 'application-review')
+  const canReview = userCan(frame.data.user, 'application-review') && liveWritesAllowed()
   const config = data.partnerApp
   const configured = config.mode === 'firestore' ? Boolean(config.projectId.trim() && config.partnersCollection.trim()) : Boolean(config.endpointUrl.trim())
   const firebaseSignedIn = hasFirebaseAdminSession()
@@ -402,12 +407,14 @@ export function KycReviewPage({ data, open }: { data: OperationsState; open: (pa
     setRefreshing(true)
     try {
       const token = readPartnerAppToken()
-      const [records, documents] = await Promise.all([
+      const [recordsResult, documentsResult] = await Promise.allSettled([
         syncPartnerAppRecords(config, token),
-        syncPartnerAppDocuments(config, token).catch(() => []),
+        syncPartnerAppDocuments(config, token),
       ])
+      if (recordsResult.status === 'rejected') throw recordsResult.reason
+      const documents = documentsResult.status === 'fulfilled' ? documentsResult.value : data.partnerAppDocuments
       clearQuotaBlock(config.projectId)
-      dispatch({ type: 'partnerApp.sync-result', records, documents, at: new Date().toISOString(), silent: true })
+      dispatch({ type: 'partnerApp.sync-result', records: recordsResult.value, documents, at: new Date().toISOString(), silent: true })
     } catch (error) {
       dispatch({ type: 'partnerApp.failed', message: describeSyncError(error, 'KYC refresh failed.', config.projectId) })
     } finally {

@@ -1,4 +1,4 @@
-import type { AdminAccount, AdminRole, AdminSection, AdminUser, Permission } from './model.ts'
+import type { AdminAccount, AdminRole, AdminSection, AdminUser, NotificationCategory, Permission } from './model.ts'
 
 export const DEFAULT_ADMIN_EMAIL = 'admin@picdrop.demo'
 export const DEMO_RESTRICTED_ADMIN_EMAIL = 'dispatch@picdrop.demo'
@@ -126,6 +126,21 @@ export function userHasSection(user: Pick<AdminUser, 'role' | 'sections' | 'prov
   if (!user.provisioned) return false
   if (user.role === 'Main Administrator') return true
   return user.sections.includes(section)
+}
+
+/**
+ * Notifications can contain support-ticket text and onboarding decisions.
+ * Do not expose those categories to accounts without the corresponding action.
+ */
+export function userCanReadNotification(
+  user: Pick<AdminUser, 'role' | 'permissions' | 'provisioned'>,
+  category: NotificationCategory,
+) {
+  if (category === 'Partner Support Ticket') return userCan(user, 'partner-management')
+  if (category === 'Partner Application Approved' || category === 'Partner Application Rejected') {
+    return userCan(user, 'application-review')
+  }
+  return true
 }
 
 /**

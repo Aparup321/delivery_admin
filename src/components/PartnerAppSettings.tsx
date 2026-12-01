@@ -12,6 +12,8 @@ export function PartnerAppSettings() {
   const { frame, dispatch } = useOperations()
   const saved = frame.data.partnerApp
   const canManage = userCan(frame.data.user, 'settings')
+  const canViewTickets = userCan(frame.data.user, 'partner-management')
+  const canViewDocuments = userCan(frame.data.user, 'document-review')
   const firebaseSession = readFirebaseAdminSession()
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ kind: 'success' | 'error' | 'info'; message: string } | null>(null)
@@ -33,15 +35,25 @@ export function PartnerAppSettings() {
     setNotice(null)
     try {
       const token = readPartnerAppToken()
-      const [records, tickets, documents] = await Promise.all([
+      const [recordsResult, ticketsResult, documentsResult] = await Promise.allSettled([
         syncPartnerAppRecords(saved, token),
-        syncPartnerAppTickets(saved, token).catch(() => []),
-        syncPartnerAppDocuments(saved, token).catch(() => []),
+        canViewTickets ? syncPartnerAppTickets(saved, token) : Promise.resolve([]),
+        canViewDocuments ? syncPartnerAppDocuments(saved, token) : Promise.resolve([]),
       ])
+      if (recordsResult.status === 'rejected') throw recordsResult.reason
+      const records = recordsResult.value
+      const tickets = ticketsResult.status === 'fulfilled' ? ticketsResult.value : frame.data.partnerAppTickets
+      const documents = documentsResult.status === 'fulfilled' ? documentsResult.value : frame.data.partnerAppDocuments
       clearQuotaBlock(saved.projectId)
       dispatch({ type: 'partnerApp.sync-result', records, tickets, documents, at: new Date().toISOString(), silent: true })
+      const partial = ticketsResult.status === 'rejected' || documentsResult.status === 'rejected'
       setNotice(records.length > 0
-        ? { kind: 'success', message: `${records.length} partner record${records.length === 1 ? '' : 's'} loaded from delivery_app.` }
+        ? {
+            kind: partial ? 'info' : 'success',
+            message: partial
+              ? `${records.length} partner record${records.length === 1 ? '' : 's'} loaded. Some ticket or document data could not be refreshed, so the previous cache was kept.`
+              : `${records.length} partner record${records.length === 1 ? '' : 's'} loaded from delivery_app.`,
+          }
         : { kind: 'info', message: 'The connection worked, but the collection returned 0 records. Check the collection name and Firestore rules.' })
     } catch (error) {
       const message = describeSyncError(error, 'Partner data sync failed.', saved.projectId)

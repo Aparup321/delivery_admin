@@ -2,8 +2,8 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from 'r
 import { Button, BrandMark, Icon, PageHeading, initials, type IconName } from './components/ui'
 import { AdminAccountDialog } from './components/AdminAccountDialog'
 import { clearAdminSession, readAdminSession, type AdminSession } from './auth/adminSession'
-import { isMainAdministrator, userHasSection } from './domain/admin'
-import type { AdminSection } from './domain/model'
+import { isMainAdministrator, userCan, userCanReadNotification, userHasSection } from './domain/admin'
+import type { AdminSection, Permission } from './domain/model'
 import { useOperations } from './state/OperationsProvider'
 import { AdminLoginPage } from './pages/LoginPage'
 import { useAutoPartnerSync } from './hooks/useAutoPartnerSync'
@@ -51,14 +51,14 @@ function routeLabel(pathname: string) {
   return 'Overview'
 }
 
-const navItems: Array<{ label: string; path: string; icon: IconName; section?: AdminSection; mainOnly?: boolean }> = [
+const navItems: Array<{ label: string; path: string; icon: IconName; section?: AdminSection; permission?: Permission; mainOnly?: boolean }> = [
   { label: 'Overview', path: '/admin', icon: 'overview' },
   { label: 'Deliveries', path: '/admin/deliveries', icon: 'deliveries', section: 'deliveries' },
   { label: 'Live Tracking', path: '/admin/tracking', icon: 'pin', section: 'deliveries' },
   { label: 'Partners', path: '/admin/partners', icon: 'partners', section: 'partners' },
   { label: 'KYC Review', path: '/admin/kyc', icon: 'kyc', mainOnly: true },
   { label: 'Notifications', path: '/admin/notifications', icon: 'notifications' },
-  { label: 'Support', path: '/admin/support', icon: 'file' },
+  { label: 'Support', path: '/admin/support', icon: 'file', permission: 'partner-management' },
   { label: 'Audit Logs', path: '/admin/audit-logs', icon: 'audit', section: 'audit-logs' },
   { label: 'Settings', path: '/admin/settings', icon: 'settings', section: 'settings' },
   { label: 'Administrators', path: '/admin/administrators', icon: 'shield', mainOnly: true },
@@ -99,7 +99,10 @@ function AdminWorkspace({ session, onSignedOut }: { session: AdminSession; onSig
   const user = frame.data.user
   const mainAdmin = isMainAdministrator(user)
   useEffect(() => { void refreshSharedState() }, [session.userId, refreshSharedState])
-  useAutoPartnerSync(session, user.provisioned)
+  useAutoPartnerSync(session, user.provisioned, {
+    includeTickets: userCan(user, 'partner-management'),
+    includeDocuments: userCan(user, 'document-review'),
+  })
   const [route, setRoute] = useState<RouteState>(() => currentRoute())
   const [collapsed, setCollapsed] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -110,8 +113,12 @@ function AdminWorkspace({ session, onSignedOut }: { session: AdminSession; onSig
     || (route.pathname === '/admin/partners' && ['kyc', 'applications'].includes(new URLSearchParams(route.search).get('view') ?? ''))
   const routePath = legacyKycRoute ? '/admin/kyc' : route.pathname
   const activeLabel = routeLabel(routePath)
-  const unreadCount = frame.data.notifications.filter((notification) => !notification.readAt).length
-  const visibleNavItems = navItems.filter((item) => item.mainOnly ? mainAdmin : !item.section || userHasSection(user, item.section))
+  const unreadCount = frame.data.notifications.filter((notification) => !notification.readAt && userCanReadNotification(user, notification.category)).length
+  const visibleNavItems = navItems.filter((item) => item.mainOnly
+    ? mainAdmin
+    : item.permission
+      ? userCan(user, item.permission)
+      : !item.section || userHasSection(user, item.section))
 
   useEffect(() => {
     const onPopState = () => {
@@ -198,7 +205,8 @@ function AdminWorkspace({ session, onSignedOut }: { session: AdminSession; onSig
 
   function canOpenRoute(pathname: string) {
     if (mainAdmin) return true
-    if (pathname === '/admin' || pathname === '/admin/notifications' || pathname === '/admin/support') return true
+    if (pathname === '/admin' || pathname === '/admin/notifications') return true
+    if (pathname === '/admin/support') return userCan(user, 'partner-management')
     if (pathname === '/admin/kyc' || pathname === '/admin/administrators') return false
     if (pathname === '/admin/settings') return userHasSection(user, 'settings')
     if (pathname === '/admin/audit-logs') return userHasSection(user, 'audit-logs')

@@ -57,7 +57,7 @@ function ticketsChanged(previous: PartnerAppTicket[], next: PartnerAppTicket[]) 
   const previousById = new Map(previous.map((ticket) => [ticket.id, ticket]))
   return next.some((ticket) => {
     const before = previousById.get(ticket.id)
-    return !before || before.subject !== ticket.subject || before.message !== ticket.message || before.status !== ticket.status || before.updatedAt !== ticket.updatedAt
+    return !before || before.subject !== ticket.subject || before.message !== ticket.message || before.status !== ticket.status || before.priority !== ticket.priority || before.updatedAt !== ticket.updatedAt
   })
 }
 
@@ -77,7 +77,16 @@ function documentsChanged(previous: PartnerAppDocument[], next: PartnerAppDocume
  * remain Demo access; the Firebase session only authorizes delivery_app data.
  * Without a Firebase session the seeded sample partners are left untouched.
  */
-export function useAutoPartnerSync(session: AdminSession, enabled = true) {
+export interface AutoPartnerSyncOptions {
+  /** Tickets contain partner support text; only sync them for support managers. */
+  includeTickets?: boolean
+  /** KYC documents contain identity numbers; only sync them for document reviewers. */
+  includeDocuments?: boolean
+}
+
+export function useAutoPartnerSync(session: AdminSession, enabled = true, options: AutoPartnerSyncOptions = {}) {
+  const includeTickets = options.includeTickets !== false
+  const includeDocuments = options.includeDocuments !== false
   const { frame, dispatch } = useOperations()
   const lastAttempt = useRef(0)
   const recordsRef = useRef(frame.data.partnerAppRecords)
@@ -134,13 +143,19 @@ export function useAutoPartnerSync(session: AdminSession, enabled = true) {
       inFlight = true
       try {
         const token = readPartnerAppToken()
-        const [records, tickets, documents] = await Promise.all([
+        const [recordsResult, ticketsResult, documentsResult] = await Promise.allSettled([
           syncPartnerAppRecords(config, token),
-          // Optional collections may deploy after the core partner rules;
-          // keep the core sync working during that rollout.
-          syncPartnerAppTickets(config, token).catch(() => []),
-          syncPartnerAppDocuments(config, token).catch(() => []),
+          // Optional collections may deploy after the core partner rules.
+          // Keep the last successful cache when one of them fails instead of
+          // replacing it with an empty list. Collections the signed-in role
+          // cannot read are deliberately emptied.
+          includeTickets ? syncPartnerAppTickets(config, token) : Promise.resolve([]),
+          includeDocuments ? syncPartnerAppDocuments(config, token) : Promise.resolve([]),
         ])
+        if (recordsResult.status === 'rejected') throw recordsResult.reason
+        const records = recordsResult.value
+        const tickets = ticketsResult.status === 'fulfilled' ? ticketsResult.value : ticketsRef.current
+        const documents = documentsResult.status === 'fulfilled' ? documentsResult.value : documentsRef.current
         if (!active) return
         clearQuotaBlock(config.projectId)
         if (!recordsChanged(recordsRef.current, records) && !ticketsChanged(ticketsRef.current, tickets) && !documentsChanged(documentsRef.current, documents)) return
@@ -217,5 +232,5 @@ export function useAutoPartnerSync(session: AdminSession, enabled = true) {
     }
     // `connectionKey` captures every setting that changes the request target.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, session.mode, session.userId, connectionKey, dispatch])
+  }, [enabled, session.mode, session.userId, connectionKey, includeTickets, includeDocuments, dispatch])
 }

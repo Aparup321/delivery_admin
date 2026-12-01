@@ -12,7 +12,7 @@ import { clearDemoLocalWorkflow, hasDemoLocalWorkflow, markDemoLocalWorkflow, me
 import { isQuotaError, nextQuotaResetAt, quotaMessage } from '../src/services/firestoreQuota.ts'
 import { applyFirebaseConnectionDefaults, type FirebaseEnvConfig } from '../src/config/firebase.ts'
 import type { AdminSection, PartnerAppConfig, PartnerAppDocument, PartnerAppRecord, PartnerAppTicket, PartnerDocumentReview, Permission } from '../src/domain/model.ts'
-import { DEFAULT_ADMIN_EMAIL, DEMO_RESTRICTED_ADMIN_EMAIL } from '../src/domain/admin.ts'
+import { DEFAULT_ADMIN_EMAIL, DEMO_RESTRICTED_ADMIN_EMAIL, userCanReadNotification } from '../src/domain/admin.ts'
 import { clearAdminSession, createAdminSession, createDemoAdminSession, DEMO_OTP_CODE, isDemoOtpValid, readAdminSession, readDemoAdminSession, storeDemoAdminSession } from '../src/auth/adminSession.ts'
 import { localDateKey } from '../src/utils/date.ts'
 import { csvCell } from '../src/utils/csv.ts'
@@ -2425,6 +2425,18 @@ test('security helpers block external JavaScript links and CSV formula injection
   assert.match(csvCell('@SUM(A1:A2)'), /^"'/)
   assert.match(csvCell('  =1+1'), /^"'/)
   assert.equal(csvCell('normal value'), '"normal value"')
+})
+
+test('sensitive notification categories require the matching action permission', () => {
+  const restricted = {
+    role: 'Restricted Administrator' as const,
+    permissions: ['read', 'delivery-management'] as Permission[],
+    provisioned: true,
+  }
+  assert.equal(userCanReadNotification(restricted, 'Partner Support Ticket'), false)
+  assert.equal(userCanReadNotification(restricted, 'Partner Application Approved'), false)
+  assert.equal(userCanReadNotification(restricted, 'Delivery Assigned'), true)
+  assert.equal(userCanReadNotification({ ...restricted, permissions: ['read', 'partner-management'] }, 'Partner Support Ticket'), true)
 })
 
 test('shared workflow state excludes identity and live caches and hydrates without overwriting them', () => {

@@ -55,6 +55,9 @@ export const demoModeEnabled = env.PROD
   ? env.VITE_DEMO_MODE === 'true'
   : Object.keys(env).length === 0 || env.VITE_DEMO_MODE === 'true'
 
+/** Production demo sessions may browse samples but must never write live data. */
+export const demoWritesBlocked = Boolean(env.PROD) && demoModeEnabled
+
 export const adminEmailAllowList = readList(env.VITE_ADMIN_EMAILS)
 export const hasAdminEmailAllowList = adminEmailAllowList.length > 0
 

@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { demoWritesBlocked } from '../config/firebase'
 import { readDemoAdminSession } from '../auth/adminSession'
 import { loadOperationsState, saveOperationsState } from '../data/persistence'
 import { readPartnerAppToken } from '../services/partnerApp'
@@ -330,6 +331,13 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
   }, [liveSyncConfigKey, dispatch])
 
   const performWrite = useCallback(async (intent: PartnerAppWriteIntent) => {
+    if (demoWritesBlocked && readDemoAdminSession()) {
+      dispatch({
+        type: 'partnerApp.failed',
+        message: 'Demo access is read-only in a production build. Sign in with a Firebase administrator account to update delivery_app.',
+      })
+      return
+    }
     const key = `${intent.kind}:${intent.targetId}`
     const applicationStatus = intent.kind === 'application'
       ? (intent.decision === 'Approved' ? 'approved' : 'rejected')

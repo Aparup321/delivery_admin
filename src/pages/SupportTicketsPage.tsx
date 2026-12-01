@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { OperationsState, PartnerAppTicket } from '../domain/model'
 import { Button, Dialog, EmptyState, formatDate, Icon, Panel, StatusBadge } from '../components/ui'
 import { userCan } from '../domain/admin'
+import { demoWritesBlocked } from '../config/firebase'
+import { readDemoAdminSession } from '../auth/adminSession'
 import { isWithdrawalSupportTicket, readPartnerAppToken, syncPartnerAppTickets, updateSupportTicketStatus, updateWithdrawalPaymentStatus } from '../services/partnerApp'
 import { hasFirebaseAdminSession } from '../services/firebaseAuth'
 import { activeQuotaMessage, clearQuotaBlock, describeSyncError, readQuotaBlockedUntil } from '../services/firestoreQuota'
@@ -30,6 +32,8 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
   const [rejectReason, setRejectReason] = useState('')
   const canManage = userCan(frame.data.user, 'partner-management')
   const firebaseConnected = hasFirebaseAdminSession()
+  const demoReadOnly = demoWritesBlocked && Boolean(readDemoAdminSession())
+  const canWriteLive = firebaseConnected && !demoReadOnly
   const [refreshing, setRefreshing] = useState(false)
   const [syncError, setSyncError] = useState('')
   const inFlight = useRef(false)
@@ -142,7 +146,7 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
   }
 
   async function updatePayout(ticket: PartnerAppTicket, status: 'processing' | 'rejected' | 'paid', reason = '') {
-    if (!canManage || !firebaseConnected) return
+    if (!canManage || !canWriteLive) return
     if (status === 'rejected' && reason.trim().length < 4) {
       setError('Enter a short payout rejection reason (at least 4 characters).')
       return
@@ -191,7 +195,7 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
   }
 
   async function resolve(ticket: PartnerAppTicket) {
-    if (!canManage || !firebaseConnected) return
+    if (!canManage || !canWriteLive) return
     if (isWithdrawalSupportTicket(ticket)) {
       await updatePayout(ticket, 'paid')
       return
@@ -216,6 +220,7 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
         <label className="filter-control"><span>Status</span><select value={status} onChange={(event) => setStatus(event.target.value as typeof status)}><option>All</option><option>Open</option><option>Resolved</option></select></label>
       </div>
       {!firebaseConnected && <div className="notification-history-note"><Icon name="info" size={14} />Sign in with a Firebase administrator to update ticket status in delivery_app. Synced tickets are still visible here.</div>}
+      {demoReadOnly && <div className="notification-history-note"><Icon name="lock" size={14} />Production demo access is read-only. Sign in with a Firebase administrator account to change ticket or payout status.</div>}
       {syncError && <div className="soft-notice error-notice"><Icon name="alert" size={15} /><span>{syncError}</span></div>}
       {error && <div className="soft-notice error-notice"><Icon name="alert" size={15} /><span>{error}</span></div>}
       <div className="table-scroll"><table className="data-table support-table"><thead><tr><th>Ticket</th><th>Partner</th><th>Status</th><th>Raised</th><th>Actions</th></tr></thead><tbody>
@@ -226,7 +231,7 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
             <td>{partner ? <button className="partner-cell partner-profile-button" onClick={() => open(`/admin/partners/${partner.id}`)}><span className="mini-avatar">{partner.name.split(' ').map((part) => part[0]).join('').replace('.', '')}</span><span><b>{partner.name}</b><small>{partner.id}</small></span></button> : <span className="muted-text">{ticket.partnerUid}</span>}</td>
             <td><StatusBadge status={statusLabel(ticket.status)} /></td>
             <td>{formatDate(ticket.createdAt, { month: 'short', day: 'numeric', year: 'numeric' })}</td>
-            <td><span className="row-action-group"><Button size="small" variant="quiet" onClick={() => { selectedSnapshotRef.current = ticket; setSelectedId(ticket.id) }}>Open</Button>{statusLabel(ticket.status) === 'Open' && <Button size="small" variant="primary" disabled={!canManage || !firebaseConnected || busy} title={!canManage ? 'Partner management access required' : isWithdrawalSupportTicket(ticket) ? 'Marks the linked withdrawal as paid in the partner app' : undefined} onClick={() => { void resolve(ticket) }}>{isWithdrawalSupportTicket(ticket) ? 'Pay & resolve' : 'Resolve'}</Button>}</span></td>
+            <td><span className="row-action-group"><Button size="small" variant="quiet" onClick={() => { selectedSnapshotRef.current = ticket; setSelectedId(ticket.id) }}>Open</Button>{statusLabel(ticket.status) === 'Open' && <Button size="small" variant="primary" disabled={!canManage || !canWriteLive || busy} title={!canManage ? 'Partner management access required' : isWithdrawalSupportTicket(ticket) ? 'Marks the linked withdrawal as paid in the partner app' : undefined} onClick={() => { void resolve(ticket) }}>{isWithdrawalSupportTicket(ticket) ? 'Pay & resolve' : 'Resolve'}</Button>}</span></td>
           </tr>
         })}
       </tbody></table>{tickets.length === 0 && <EmptyState title="No support tickets match" detail="Tickets raised in delivery_app appear here within about 30 seconds. Use Refresh tickets to check immediately." />}</div>
@@ -250,7 +255,7 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
           <label className="field-label">Payout rejection reason (required)<textarea rows={3} maxLength={240} value={rejectReason} onChange={(event) => setRejectReason(event.target.value)} placeholder="Why the payout cannot be sent, e.g. UPI ID does not match the partner name" /></label>
           <div className="dialog-actions">
             <Button onClick={() => { setPayoutAction(null); setRejectReason(''); setError('') }}>Cancel rejection</Button>
-            <Button variant="danger" disabled={!canManage || !firebaseConnected || busy || rejectReason.trim().length < 4} onClick={() => { void updatePayout(selectedTicket, 'rejected', rejectReason) }}>Reject payout</Button>
+            <Button variant="danger" disabled={!canManage || !canWriteLive || busy || rejectReason.trim().length < 4} onClick={() => { void updatePayout(selectedTicket, 'rejected', rejectReason) }}>Reject payout</Button>
           </div>
         </div>}
         {payoutAction !== 'rejected' && <div className="dialog-actions">
@@ -258,12 +263,12 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
           {selectedPartner && <Button onClick={() => open(`/admin/partners/${selectedPartner.id}`)}><Icon name="partners" size={13} />Open partner</Button>}
           {isWithdrawalSupportTicket(selectedTicket)
             ? <>
-              <Button variant="quiet" disabled={!canManage || !firebaseConnected || busy} onClick={() => { void updatePayout(selectedTicket, 'processing') }}>Mark processing</Button>
-              <Button variant="danger" disabled={!canManage || !firebaseConnected || busy} onClick={() => { setPayoutAction('rejected'); setRejectReason(''); setNotice('') }}>Reject payout</Button>
-              <Button variant="primary" disabled={!canManage || !firebaseConnected || busy} onClick={() => { void updatePayout(selectedTicket, 'paid') }}>{statusLabel(selectedTicket.status) === 'Open' ? 'Resolve & mark paid' : 'Mark payout paid'}</Button>
+              <Button variant="quiet" disabled={!canManage || !canWriteLive || busy} onClick={() => { void updatePayout(selectedTicket, 'processing') }}>Mark processing</Button>
+              <Button variant="danger" disabled={!canManage || !canWriteLive || busy} onClick={() => { setPayoutAction('rejected'); setRejectReason(''); setNotice('') }}>Reject payout</Button>
+              <Button variant="primary" disabled={!canManage || !canWriteLive || busy} onClick={() => { void updatePayout(selectedTicket, 'paid') }}>{statusLabel(selectedTicket.status) === 'Open' ? 'Resolve & mark paid' : 'Mark payout paid'}</Button>
             </>
             : statusLabel(selectedTicket.status) === 'Open'
-              ? <Button variant="primary" disabled={!canManage || !firebaseConnected || busy} onClick={() => { void resolve(selectedTicket) }}>Mark resolved</Button>
+              ? <Button variant="primary" disabled={!canManage || !canWriteLive || busy} onClick={() => { void resolve(selectedTicket) }}>Mark resolved</Button>
               : null}
         </div>}
       </div>
