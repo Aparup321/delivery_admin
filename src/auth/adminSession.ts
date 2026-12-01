@@ -2,6 +2,7 @@ import { demoModeEnabled, isAdminEmailAllowed } from '../config/firebase.ts'
 import { clearOperationsState } from '../data/persistence.ts'
 import { clearFirebaseAdminSession, readFirebaseAdminSession, type FirebaseAdminSession } from '../services/firebaseAuth.ts'
 import { clearDemoLocalWorkflow, clearSharedWorkflowMeta } from '../services/sharedState.ts'
+import { clearPartnerWriteQueue } from '../services/partnerWriteQueue.ts'
 import { clearPartnerAppToken } from '../services/partnerApp.ts'
 
 export const DEMO_LOGIN_EMAIL = 'admin@picdrop.demo'
@@ -109,6 +110,7 @@ export function clearAdminSession() {
   clearOperationsState()
   clearSharedWorkflowMeta()
   clearDemoLocalWorkflow()
+  clearPartnerWriteQueue()
   try {
     window.sessionStorage.removeItem('picdrop-demo-settings-dirty')
   } catch {

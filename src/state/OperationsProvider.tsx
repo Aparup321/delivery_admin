@@ -9,6 +9,7 @@ import { activeQuotaMessage, blockQuotaUntilReset, clearQuotaBlock } from '../se
 import { writeDeliveryAssignment, writeDeliveryCancellation, writeDeliveryDetails, writeDeliveryUnassign } from '../services/deliveryWrite'
 import { buildPartnerAppWriteIntent, type PartnerAppWriteIntent } from '../services/partnerAppIntent'
 import { writeApplicationDecision, writePartnerAccountStatus } from '../services/partnerAppWrite'
+import { loadPartnerWriteQueue, savePartnerWriteQueue } from '../services/partnerWriteQueue'
 import { clearDemoLocalWorkflow, hashSharedPayload, hasDemoLocalWorkflow, loadSharedWorkflow, markDemoLocalWorkflow, mergeSharedPayload, readSharedWorkflowMeta, saveSharedWorkflow, toSharedPayload, writeSharedWorkflowMeta } from '../services/sharedState'
 import { appReducer, type AppFrame, type OperationAction } from './operationsReducer'
 
@@ -39,7 +40,10 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
   const [partnerAppWriteFailures, setPartnerAppWriteFailures] = useState(0)
   const processedLogs = useRef<Set<string> | null>(null)
   const writeQueue = useRef<Promise<void>>(Promise.resolve())
-  const failedWrites = useRef(new Map<string, PartnerAppWriteIntent>())
+  const failedWrites = useRef(new Map<string, PartnerAppWriteIntent>(
+    loadPartnerWriteQueue().map((intent) => [`${intent.kind}:${intent.targetId}`, intent]),
+  ))
+  const restoredFailedWrites = useRef(false)
   const latestData = useRef(frame.data)
   const [sharedState, setSharedState] = useState<SharedStateStatus>({ status: 'local', lastSyncedAt: null, updatedBy: null, error: null })
   const [sharedReady, setSharedReady] = useState(false)
@@ -48,6 +52,15 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
   const remoteRevision = useRef(0)
   const remoteUpdateTime = useRef<string | null>(null)
   const hydrateGuard = useRef(false)
+
+  const persistFailedWrites = useCallback(() => {
+    savePartnerWriteQueue([...failedWrites.current.values()])
+    setPartnerAppWriteFailures(failedWrites.current.size)
+  }, [])
+
+  useEffect(() => {
+    setPartnerAppWriteFailures(failedWrites.current.size)
+  }, [])
 
   useEffect(() => {
     latestData.current = frame.data
@@ -460,7 +473,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         })
       }
       failedWrites.current.delete(key)
-      setPartnerAppWriteFailures(failedWrites.current.size)
+      persistFailedWrites()
       dispatch({
         type: 'partnerApp.write-result',
         targetType: intent.targetType,
@@ -482,7 +495,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
       })
     } catch (error) {
       failedWrites.current.set(key, intent)
-      setPartnerAppWriteFailures(failedWrites.current.size)
+      persistFailedWrites()
       dispatch({
         type: 'partnerApp.write-result',
         targetType: intent.targetType,
@@ -495,21 +508,30 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         accountStatus,
       })
     }
-  }, [])
+  }, [persistFailedWrites])
 
   const enqueueWrite = useCallback((intent: PartnerAppWriteIntent) => {
     // A newer decision for the same record supersedes an older failed write.
     failedWrites.current.delete(`${intent.kind}:${intent.targetId}`)
-    setPartnerAppWriteFailures(failedWrites.current.size)
+    persistFailedWrites()
     writeQueue.current = writeQueue.current.then(() => performWrite(intent))
-  }, [performWrite])
+  }, [performWrite, persistFailedWrites])
 
   const retryPartnerAppWrites = useCallback(() => {
     const pending = [...failedWrites.current.values()]
     failedWrites.current.clear()
-    setPartnerAppWriteFailures(0)
+    persistFailedWrites()
     for (const intent of pending) enqueueWrite(intent)
-  }, [enqueueWrite])
+  }, [enqueueWrite, persistFailedWrites])
+
+  useEffect(() => {
+    if (restoredFailedWrites.current) return
+    if (readDemoAdminSession() || !hasFirebaseAdminSession()) return
+    const config = latestData.current.partnerApp
+    if (config.mode !== 'firestore' || !config.projectId.trim()) return
+    restoredFailedWrites.current = true
+    for (const intent of failedWrites.current.values()) enqueueWrite(intent)
+  }, [enqueueWrite, frame.data.partnerApp.mode, frame.data.partnerApp.projectId])
 
   useEffect(() => {
     const logs = frame.data.auditLogs
