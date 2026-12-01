@@ -164,12 +164,39 @@ export async function loadSharedWorkflow(config: OperationsState['partnerApp'], 
 
 /** Small non-cryptographic hash used only to detect local unsaved changes. */
 export function hashSharedPayload(payload: string) {
+  // `lastSignedInAt` is identity bookkeeping, not workflow data. `user.identify`
+  // updates it before the shared document is loaded; including it here made a
+  // stale browser look like it had unsaved changes and overwrite newer remote
+  // state. Canonicalise it away for hashing while keeping it in the payload.
+  let canonical = payload
+  try {
+    const parsed: unknown = JSON.parse(payload)
+    if (isRecord(parsed) && Array.isArray(parsed.admins)) {
+      canonical = JSON.stringify({
+        ...parsed,
+        admins: parsed.admins.map((admin) => isRecord(admin)
+          ? { ...admin, lastSignedInAt: null }
+          : admin),
+      })
+    }
+  } catch {
+    // A non-JSON payload is still hashed as-is; callers only pass JSON.
+  }
   let hash = 2166136261
-  for (let index = 0; index < payload.length; index += 1) {
-    hash ^= payload.charCodeAt(index)
+  for (let index = 0; index < canonical.length; index += 1) {
+    hash ^= canonical.charCodeAt(index)
     hash = Math.imul(hash, 16777619)
   }
   return (hash >>> 0).toString(16)
+}
+
+export function clearSharedWorkflowMeta() {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.removeItem(META_KEY)
+  } catch {
+    // Metadata is only a reconciliation hint.
+  }
 }
 
 export function readSharedWorkflowMeta(): SharedWorkflowMeta | null {

@@ -151,15 +151,26 @@ function authErrorMessage(code: string) {
 }
 
 async function postJson(url: string, body: unknown): Promise<unknown> {
+  const controller = new AbortController()
+  const timer = globalThis.setTimeout(() => controller.abort(), 20_000)
   let response: Response
   try {
     response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),
+      signal: controller.signal,
     })
   } catch (error) {
+    const name = typeof error === 'object' && error !== null && 'name' in error
+      ? String((error as { name: unknown }).name)
+      : ''
+    if (name === 'AbortError') {
+      throw new FirebaseAuthRequestError('Firebase Authentication did not respond within 20 seconds. Check the network and try again.')
+    }
     throw new FirebaseAuthRequestError(`Could not reach Firebase Authentication.${error instanceof Error ? ` (${error.message})` : ''}`)
+  } finally {
+    globalThis.clearTimeout(timer)
   }
   let payload: unknown = null
   try {

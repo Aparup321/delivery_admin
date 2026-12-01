@@ -115,6 +115,20 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         setSharedState({ status: 'synced', lastSyncedAt: remote.updatedAt, updatedBy: remote.updatedBy, error: null })
         return
       }
+      const remotePayload = JSON.stringify(toSharedPayload(remote.state))
+      const remoteHash = hashSharedPayload(remotePayload)
+      // The shared content can be identical even when a volatile identity field
+      // such as `lastSignedInAt` differs. Treat that as clean and keep the local
+      // identity metadata instead of pushing a stale workflow over remote data.
+      if (remoteHash === localHash) {
+        remoteRevision.current = remote.revision
+        remoteUpdateTime.current = remote.updateTime
+        lastSavedPayload.current = localPayload
+        writeSharedWorkflowMeta({ revision: remote.revision, payloadHash: localHash, savedAt: new Date().toISOString() })
+        setSharedReady(true)
+        setSharedState({ status: 'synced', lastSyncedAt: remote.updatedAt, updatedBy: remote.updatedBy, error: null })
+        return
+      }
       const meta = readSharedWorkflowMeta()
       const localHasData = latestData.current.deliveries.length > 0
         || latestData.current.partners.length > 0
@@ -141,18 +155,8 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
       }
       remoteRevision.current = remote.revision
       remoteUpdateTime.current = remote.updateTime
-      const remotePayload = JSON.stringify(toSharedPayload(remote.state))
-      // A newer revision can still contain identical shared data. Keep the
-      // local view and its live caches instead of forcing a needless render.
-      if (hashSharedPayload(remotePayload) === localHash) {
-        lastSavedPayload.current = remotePayload
-        writeSharedWorkflowMeta({ revision: remote.revision, payloadHash: localHash, savedAt: new Date().toISOString() })
-        setSharedReady(true)
-        setSharedState({ status: 'synced', lastSyncedAt: remote.updatedAt, updatedBy: remote.updatedBy, error: null })
-        return
-      }
       lastSavedPayload.current = remotePayload
-      writeSharedWorkflowMeta({ revision: remote.revision, payloadHash: hashSharedPayload(remotePayload), savedAt: new Date().toISOString() })
+      writeSharedWorkflowMeta({ revision: remote.revision, payloadHash: remoteHash, savedAt: new Date().toISOString() })
       // Hydrated audit history has already been written by the administrator
       // who created it. Never replay those decisions into delivery_app.
       // Merge into the latest state, not the snapshot from when the request

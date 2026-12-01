@@ -8,7 +8,7 @@ import { loadOperationsState, saveOperationsState } from '../src/data/persistenc
 import { decodeFirestoreFields, isWithdrawalSupportTicket, normalizePartnerAppDocuments, normalizePartnerAppPresence, normalizePartnerAppRecords, parseFirebaseConfigJson, partnerAppCollectionDocumentEndpoint, partnerAppDocumentEndpoint, partnerAppEndpoint, syncPartnerAppPresence } from '../src/services/partnerApp.ts'
 import { buildPartnerAppWriteIntent } from '../src/services/partnerAppIntent.ts'
 import { normalizeLiveDeliveries } from '../src/services/liveDeliveries.ts'
-import { clearDemoLocalWorkflow, hasDemoLocalWorkflow, markDemoLocalWorkflow, mergeSharedPayload, toSharedPayload } from '../src/services/sharedState.ts'
+import { clearDemoLocalWorkflow, hasDemoLocalWorkflow, hashSharedPayload, markDemoLocalWorkflow, mergeSharedPayload, toSharedPayload } from '../src/services/sharedState.ts'
 import { isQuotaError, nextQuotaResetAt, quotaMessage } from '../src/services/firestoreQuota.ts'
 import { applyFirebaseConnectionDefaults, type FirebaseEnvConfig } from '../src/config/firebase.ts'
 import type { AdminSection, PartnerAppConfig, PartnerAppDocument, PartnerAppRecord, PartnerAppTicket, PartnerDocumentReview, Permission } from '../src/domain/model.ts'
@@ -2437,6 +2437,20 @@ test('sensitive notification categories require the matching action permission',
   assert.equal(userCanReadNotification(restricted, 'Partner Application Approved'), false)
   assert.equal(userCanReadNotification(restricted, 'Delivery Assigned'), true)
   assert.equal(userCanReadNotification({ ...restricted, permissions: ['read', 'partner-management'] }, 'Partner Support Ticket'), true)
+})
+
+test('shared workflow hashing ignores sign-in metadata but detects real changes', () => {
+  const frame = frameWithDemo()
+  const payload = toSharedPayload(frame.data)
+  const first = structuredClone(payload)
+  first.admins = first.admins.map((admin, index) => ({ ...admin, lastSignedInAt: index === 0 ? '2026-12-01T10:00:00.000Z' : admin.lastSignedInAt }))
+  const second = structuredClone(payload)
+  second.admins = second.admins.map((admin, index) => ({ ...admin, lastSignedInAt: index === 0 ? '2026-12-02T10:00:00.000Z' : admin.lastSignedInAt }))
+  assert.equal(hashSharedPayload(JSON.stringify(first)), hashSharedPayload(JSON.stringify(second)))
+
+  const changed = structuredClone(second)
+  changed.settings.offerTimeoutMinutes += 1
+  assert.notEqual(hashSharedPayload(JSON.stringify(first)), hashSharedPayload(JSON.stringify(changed)))
 })
 
 test('shared workflow state excludes identity and live caches and hydrates without overwriting them', () => {

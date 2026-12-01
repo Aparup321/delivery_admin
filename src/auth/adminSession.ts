@@ -1,5 +1,7 @@
 import { demoModeEnabled, isAdminEmailAllowed } from '../config/firebase.ts'
+import { clearOperationsState } from '../data/persistence.ts'
 import { clearFirebaseAdminSession, readFirebaseAdminSession, type FirebaseAdminSession } from '../services/firebaseAuth.ts'
+import { clearDemoLocalWorkflow, clearSharedWorkflowMeta } from '../services/sharedState.ts'
 import { clearPartnerAppToken } from '../services/partnerApp.ts'
 
 export const DEMO_LOGIN_EMAIL = 'admin@picdrop.demo'
@@ -100,6 +102,18 @@ export function clearAdminSession() {
   clearFirebaseAdminSession()
   clearDemoAdminSession()
   clearPartnerAppToken()
+  // Authentication is not the only sensitive browser state. The workflow cache
+  // contains partner PII, KYC document numbers, support-ticket text, audit
+  // history, and the administrator directory. Remove it on every sign-out or
+  // failed identity resolution.
+  clearOperationsState()
+  clearSharedWorkflowMeta()
+  clearDemoLocalWorkflow()
+  try {
+    window.sessionStorage.removeItem('picdrop-demo-settings-dirty')
+  } catch {
+    // Nothing to clear when storage is unavailable.
+  }
   return true
 }
 
