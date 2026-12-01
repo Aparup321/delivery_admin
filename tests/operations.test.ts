@@ -1533,6 +1533,7 @@ test('partner app responses are normalized from Firestore and plain JSON records
 
   const config: PartnerAppConfig = { mode: 'firestore', projectId: 'delivery-app', apiKey: 'demo', databaseId: '(default)', partnersCollection: 'partners', endpointUrl: '', lastConnectedAt: null, lastSyncAt: null, lastError: null }
   assert.equal(partnerAppEndpoint(config, 1), 'https://firestore.googleapis.com/v1/projects/delivery-app/databases/(default)/documents/partners?pageSize=1&key=demo')
+  assert.equal(partnerAppEndpoint(config, 1, 'next-page'), 'https://firestore.googleapis.com/v1/projects/delivery-app/databases/(default)/documents/partners?pageSize=1&pageToken=next-page&key=demo')
 })
 
 test('a pasted Firebase config fills the partner app connection values', () => {

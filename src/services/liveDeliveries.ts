@@ -245,16 +245,19 @@ export function invalidateLiveDeliveries() {
   liveCache = null
 }
 
-function deliveryCollectionUrl(config: PartnerAppConfig, pageSize: number) {
+function deliveryCollectionUrl(config: PartnerAppConfig, pageSize: number, pageToken?: string) {
   const projectId = config.projectId.trim()
   if (!projectId) throw new Error('Enter the Firebase project ID for the partner app.')
 
   const databaseId = config.databaseId.trim() || '(default)'
   const params = new URLSearchParams({ pageSize: String(pageSize) })
+  if (pageToken) params.set('pageToken', pageToken)
   if (config.apiKey.trim()) params.set('key', config.apiKey.trim())
 
   return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/deliveries?${params.toString()}`
 }
+
+const MAX_DELIVERY_PAGES = 50
 
 /** Reads the live delivery collection written by delivery_app. */
 export async function fetchLiveDeliveries(
@@ -265,42 +268,57 @@ export async function fetchLiveDeliveries(
     throw new Error('Live deliveries require a Firestore connection.')
   }
 
-  const url = deliveryCollectionUrl(config, 300)
   const headers: Record<string, string> = { Accept: 'application/json' }
   const accessToken = await resolvePartnerAppToken(token, config.apiKey)
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+  const documents: unknown[] = []
+  let pageToken = ''
 
-  let response: Response
-  try {
-    response = await fetchWithTimeout(url, { headers, cache: 'no-store' }, 'Live delivery request timed out after 20 seconds.')
-  } catch (error) {
-    throw new PartnerAppRequestError(
-      `Could not reach delivery_app's delivery records.${error instanceof Error ? ` (${error.message})` : ''}`,
-      url,
-    )
-  }
-
-  if (!response.ok) {
-    let detail = ''
+  for (let page = 0; page < MAX_DELIVERY_PAGES; page += 1) {
+    const url = deliveryCollectionUrl(config, 300, pageToken || undefined)
+    let response: Response
     try {
-      const body: unknown = await response.json()
-      if (isRecord(body)) {
-        if (isRecord(body.error) && typeof body.error.message === 'string') detail = body.error.message
-        else if (typeof body.message === 'string') detail = body.message
-      }
-    } catch {
-      // The error response had no JSON body.
+      response = await fetchWithTimeout(url, { headers, cache: 'no-store' }, 'Live delivery request timed out after 20 seconds.')
+    } catch (error) {
+      throw new PartnerAppRequestError(
+        `Could not reach delivery_app's delivery records.${error instanceof Error ? ` (${error.message})` : ''}`,
+        url,
+      )
     }
-    const authHint = response.status === 401 || response.status === 403
-      ? ' Sign in a Firebase administrator in Settings → Partner app, or check the Firestore rules for the deliveries collection.'
-      : ''
-    throw new PartnerAppRequestError(
-      `Delivery sync failed (HTTP ${response.status})${detail ? `: ${detail}` : '.'}${authHint}`,
-      url,
-    )
+
+    if (!response.ok) {
+      let detail = ''
+      try {
+        const body: unknown = await response.json()
+        if (isRecord(body)) {
+          if (isRecord(body.error) && typeof body.error.message === 'string') detail = body.error.message
+          else if (typeof body.message === 'string') detail = body.message
+        }
+      } catch {
+        // The error response had no JSON body.
+      }
+      const authHint = response.status === 401 || response.status === 403
+        ? ' Sign in a Firebase administrator in Settings → Partner app, or check the Firestore rules for the deliveries collection.'
+        : ''
+      throw new PartnerAppRequestError(
+        `Delivery sync failed (HTTP ${response.status})${detail ? `: ${detail}` : '.'}${authHint}`,
+        url,
+      )
+    }
+
+    const payload: unknown = await response.json()
+    if (!isRecord(payload) || !Array.isArray(payload.documents)) {
+      throw new PartnerAppRequestError('The delivery response did not contain a documents list.', url)
+    }
+    documents.push(...payload.documents)
+    pageToken = typeof payload.nextPageToken === 'string' ? payload.nextPageToken : ''
+    if (!pageToken) return normalizeLiveDeliveries({ documents })
   }
 
-  return normalizeLiveDeliveries(await response.json())
+  throw new PartnerAppRequestError(
+    `Live deliveries exceed ${MAX_DELIVERY_PAGES * 300} records. Narrow the query or add a server-side export.`,
+    deliveryCollectionUrl(config, 300),
+  )
 }
 
 /**

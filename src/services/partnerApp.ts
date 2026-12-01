@@ -103,7 +103,7 @@ function firestoreCollectionUrl(config: PartnerAppConfig, collectionOverride?: s
   return `${firestoreDocumentsUrl(config)}/${path}`
 }
 
-export function partnerAppEndpoint(config: PartnerAppConfig, pageSize?: number) {
+export function partnerAppEndpoint(config: PartnerAppConfig, pageSize?: number, pageToken?: string) {
   if (config.mode === 'endpoint') {
     const url = config.endpointUrl.trim()
     if (!url) throw new Error('Enter the REST endpoint URL for the partner app.')
@@ -112,6 +112,7 @@ export function partnerAppEndpoint(config: PartnerAppConfig, pageSize?: number) 
   const url = firestoreCollectionUrl(config)
   const params = new URLSearchParams()
   if (pageSize) params.set('pageSize', String(pageSize))
+  if (pageToken) params.set('pageToken', pageToken)
   if (config.apiKey.trim()) params.set('key', config.apiKey.trim())
   const query = params.toString() ? `?${params.toString()}` : ''
   return `${url}${query}`
@@ -168,8 +169,8 @@ export async function fetchWithTimeout(
   }
 }
 
-async function requestPartnerApp(config: PartnerAppConfig, token: string, pageSize?: number): Promise<unknown> {
-  const url = partnerAppEndpoint(config, pageSize)
+async function requestPartnerAppPage(config: PartnerAppConfig, token: string, pageSize?: number, pageToken?: string): Promise<unknown> {
+  const url = partnerAppEndpoint(config, pageSize, pageToken)
   const headers: Record<string, string> = { Accept: 'application/json' }
   const accessToken = await resolvePartnerAppToken(token, config.apiKey)
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
@@ -207,6 +208,34 @@ async function requestPartnerApp(config: PartnerAppConfig, token: string, pageSi
   }
 }
 
+const MAX_COLLECTION_PAGES = 50
+
+function readNextPageToken(payload: unknown) {
+  return isRecord(payload) && typeof payload.nextPageToken === 'string' && payload.nextPageToken
+    ? payload.nextPageToken
+    : ''
+}
+
+async function requestPartnerApp(config: PartnerAppConfig, token: string, pageSize?: number): Promise<unknown> {
+  // Custom REST endpoints return their own shape and are not paginated here.
+  if (config.mode !== 'firestore') return requestPartnerAppPage(config, token, pageSize)
+  const documents: unknown[] = []
+  let pageToken = ''
+  for (let page = 0; page < MAX_COLLECTION_PAGES; page += 1) {
+    const payload = await requestPartnerAppPage(config, token, pageSize, pageToken || undefined)
+    if (!isRecord(payload) || !Array.isArray(payload.documents)) {
+      throw new PartnerAppRequestError('The partner app response did not contain a documents list.', partnerAppEndpoint(config, pageSize, pageToken || undefined))
+    }
+    documents.push(...payload.documents)
+    pageToken = readNextPageToken(payload)
+    if (!pageToken) return { documents }
+  }
+  throw new PartnerAppRequestError(
+    `Partner collection exceeds ${MAX_COLLECTION_PAGES * (pageSize ?? 300)} records. Narrow the collection or add a server-side export.`,
+    partnerAppEndpoint(config, pageSize),
+  )
+}
+
 async function requestFirestoreCollection(
   config: PartnerAppConfig,
   token: string,
@@ -216,21 +245,36 @@ async function requestFirestoreCollection(
 ): Promise<unknown> {
   if (config.mode !== 'firestore') return []
   const base = firestoreCollectionUrl(config, collection)
-  const params = new URLSearchParams({ pageSize: String(pageSize) })
-  // Firestore returns only the requested fields when a document mask is set.
-  for (const path of fieldPaths) params.append('mask.fieldPaths', path)
-  if (config.apiKey.trim()) params.set('key', config.apiKey.trim())
-  const url = `${base}?${params.toString()}`
   const headers: Record<string, string> = { Accept: 'application/json' }
   const accessToken = await resolvePartnerAppToken(token, config.apiKey)
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
-  const response = await fetchWithTimeout(
-    url,
-    { method: 'GET', headers, cache: 'no-store' },
-    'Support ticket/document request timed out after 20 seconds. Check the Firebase connection and try again.',
+  const documents: unknown[] = []
+  let pageToken = ''
+  for (let page = 0; page < MAX_COLLECTION_PAGES; page += 1) {
+    const params = new URLSearchParams({ pageSize: String(pageSize) })
+    // Firestore returns only the requested fields when a document mask is set.
+    for (const path of fieldPaths) params.append('mask.fieldPaths', path)
+    if (pageToken) params.set('pageToken', pageToken)
+    if (config.apiKey.trim()) params.set('key', config.apiKey.trim())
+    const url = `${base}?${params.toString()}`
+    const response = await fetchWithTimeout(
+      url,
+      { method: 'GET', headers, cache: 'no-store' },
+      'Partner collection request timed out after 20 seconds. Check the Firebase connection and try again.',
+    )
+    if (!response.ok) throw new PartnerAppRequestError(`Partner collection request failed (HTTP ${response.status}).`, url)
+    const payload: unknown = await response.json()
+    if (!isRecord(payload) || !Array.isArray(payload.documents)) {
+      throw new PartnerAppRequestError('The partner collection response did not contain a documents list.', url)
+    }
+    documents.push(...payload.documents)
+    pageToken = readNextPageToken(payload)
+    if (!pageToken) return { documents }
+  }
+  throw new PartnerAppRequestError(
+    `${collection} exceeds ${MAX_COLLECTION_PAGES * pageSize} records. Narrow the query or add a server-side export.`,
+    base,
   )
-  if (!response.ok) throw new PartnerAppRequestError(`Support ticket request failed (HTTP ${response.status}).`, url)
-  return response.json()
 }
 
 // A partner can write nested delivery/notification/event data. Bound recursion
