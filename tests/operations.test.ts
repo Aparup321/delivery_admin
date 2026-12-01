@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createDemoState } from '../src/domain/seed.ts'
 import { getPartnerEligibility, hasPartnerAccepted, livePresenceState, liveServiceAreas, nextPartnerId, vehicleCanCarry, deliveryPaymentLabel, canAssignDelivery } from '../src/domain/operations.ts'
+import { batchStatusFor, buildBatchRoute } from '../src/domain/batches.ts'
 import { buildKycQueue, documentTracksExpiry, liveApplicationStatus, liveDocumentsBlocked, partnerVerification } from '../src/domain/kyc.ts'
 import { appReducer, type AppFrame, type OperationAction } from '../src/state/operationsReducer.ts'
 import { loadOperationsState, saveOperationsState } from '../src/data/persistence.ts'
@@ -11,7 +12,7 @@ import { normalizeLiveDeliveries } from '../src/services/liveDeliveries.ts'
 import { clearDemoLocalWorkflow, hasDemoLocalWorkflow, hashSharedPayload, markDemoLocalWorkflow, mergeSharedPayload, toSharedPayload } from '../src/services/sharedState.ts'
 import { isQuotaError, nextQuotaResetAt, quotaMessage } from '../src/services/firestoreQuota.ts'
 import { applyFirebaseConnectionDefaults, type FirebaseEnvConfig } from '../src/config/firebase.ts'
-import type { AdminSection, PartnerAppConfig, PartnerAppDocument, PartnerAppRecord, PartnerAppTicket, PartnerDocumentReview, Permission } from '../src/domain/model.ts'
+import type { AdminSection, LiveOrderSnapshot, PartnerAppConfig, PartnerAppDocument, PartnerAppRecord, PartnerAppTicket, PartnerDocumentReview, Permission } from '../src/domain/model.ts'
 import { DEFAULT_ADMIN_EMAIL, DEMO_RESTRICTED_ADMIN_EMAIL, userCanReadNotification } from '../src/domain/admin.ts'
 import { clearAdminSession, createAdminSession, createDemoAdminSession, DEMO_OTP_CODE, isDemoOtpValid, readAdminSession, readDemoAdminSession, storeDemoAdminSession } from '../src/auth/adminSession.ts'
 import { localDateKey } from '../src/utils/date.ts'
@@ -29,6 +30,34 @@ function apply(frame: AppFrame, action: OperationAction) {
 
 function expectSuccess(frame: AppFrame) {
   assert.notEqual(frame.feedback?.kind, 'error', frame.feedback?.message)
+}
+
+function liveOrder(id: string, status: LiveOrderSnapshot['nativeStatus'] = 'delivered'): LiveOrderSnapshot {
+  return {
+    id,
+    displayId: `#${id}`,
+    partnerUid: '',
+    partnerName: 'Demo partner',
+    nativeStatus: status,
+    withdrawn: false,
+    category: 'Grocery',
+    pickup: { name: 'Kolkata', address: 'Kolkata', latitude: 22.5726, longitude: 88.3639 },
+    destination: { name: 'Rajarhat', address: 'Rajarhat', latitude: 22.61, longitude: 88.47 },
+    distanceKm: 5,
+    etaMinutes: 20,
+    earnings: 80,
+    itemCount: 1,
+    paymentMode: 'Prepaid',
+    note: null,
+    dropOtp: '1234',
+    requestedAt: '2026-11-22T08:00:00.000Z',
+    acceptedAt: '2026-11-22T08:01:00.000Z',
+    completedAt: '2026-11-22T08:02:00.000Z',
+    updatedAt: '2026-11-22T08:02:00.000Z',
+    cancellationReason: null,
+    events: [{ status, at: '2026-11-22T08:02:00.000Z' }],
+    rejected: false,
+  }
 }
 
 /** Replaces the signed-in main administrator with a restricted account. */
@@ -2437,6 +2466,106 @@ test('sensitive notification categories require the matching action permission',
   assert.equal(userCanReadNotification(restricted, 'Partner Application Approved'), false)
   assert.equal(userCanReadNotification(restricted, 'Delivery Assigned'), true)
   assert.equal(userCanReadNotification({ ...restricted, permissions: ['read', 'partner-management'] }, 'Partner Support Ticket'), true)
+})
+
+test('batch creation groups eligible orders and dispatches one order at a time', () => {
+  const frame = identifyMainAdmin(frameWithDemo())
+  const partner = frame.data.partners.find((item) => item.id === 'DP-0182')!
+  partner.maxActiveOrders = 3
+  const orders = frame.data.deliveries.filter((item) => ['DLV-1046', 'DLV-1039'].includes(item.id))
+  const route = buildBatchRoute(orders)
+  assert.ok(route.stops.length === 4)
+  assert.equal(route.stops[0].type, 'pickup')
+  assert.equal(route.stops.at(-1)?.type, 'drop')
+
+  const created = apply(frame, {
+    type: 'batch.create',
+    batchId: 'BAT-0001',
+    orderIds: orders.map((order) => order.id),
+    partnerId: partner.id,
+    route,
+    reason: 'Group the two unassigned orders for one route.',
+  })
+  expectSuccess(created)
+  const batch = created.data.batches.find((item) => item.id === 'BAT-0001')!
+  assert.equal(batch.partnerId, partner.id)
+  assert.equal(batch.capacity, 3)
+  assert.equal(batch.currentOrderId, 'DLV-1046')
+  assert.equal(batchStatusFor(batch, created.data.deliveries), 'Assigned')
+  assert.equal(created.data.deliveries.find((item) => item.id === 'DLV-1046')?.status, 'Assigned')
+  assert.equal(created.data.deliveries.find((item) => item.id === 'DLV-1039')?.status, 'Pending')
+  assert.equal(created.data.deliveries.find((item) => item.id === 'DLV-1039')?.batchId, 'BAT-0001')
+  assert.equal(created.data.deliveries.find((item) => item.id === 'DLV-1039')?.assignmentId, null)
+  assert.ok(batch.events.some((event) => event.type === 'Order dispatched'))
+
+  const blocked = apply(created, { type: 'delivery.assign', deliveryId: 'DLV-1039', partnerId: partner.id })
+  assert.equal(blocked.feedback?.kind, 'error')
+  assert.match(blocked.feedback?.message ?? '', /belongs to batch BAT-0001/i)
+
+  const earlyDispatch = apply(created, { type: 'batch.dispatch-next', batchId: 'BAT-0001' })
+  assert.equal(earlyDispatch.feedback?.kind, 'error')
+  assert.match(earlyDispatch.feedback?.message ?? '', /current order/i)
+})
+
+test('batch progress advances the next queued order and completes only when every order is delivered', () => {
+  const frame = identifyMainAdmin(frameWithDemo())
+  const partner = frame.data.partners.find((item) => item.id === 'DP-0182')!
+  partner.maxActiveOrders = 3
+  const created = apply(frame, {
+    type: 'batch.create',
+    batchId: 'BAT-0002',
+    orderIds: ['DLV-1046', 'DLV-1039'],
+    partnerId: partner.id,
+    reason: 'Batch progress test.',
+  })
+  expectSuccess(created)
+
+  const firstDelivered = apply(created, { type: 'delivery.sync-live-orders', at: '2026-11-22T08:05:00.000Z', orders: [liveOrder('DLV-1046')] })
+  const firstBatch = firstDelivered.data.batches.find((item) => item.id === 'BAT-0002')!
+  assert.equal(firstDelivered.data.deliveries.find((item) => item.id === 'DLV-1046')?.status, 'Completed')
+  assert.equal(firstDelivered.data.deliveries.find((item) => item.id === 'DLV-1039')?.status, 'Assigned')
+  assert.equal(firstBatch.currentOrderId, 'DLV-1039')
+  assert.equal(firstBatch.status, 'Partially completed')
+
+  const secondDelivered = apply(firstDelivered, { type: 'delivery.sync-live-orders', at: '2026-11-22T08:10:00.000Z', orders: [liveOrder('DLV-1039')] })
+  const secondBatch = secondDelivered.data.batches.find((item) => item.id === 'BAT-0002')!
+  assert.equal(secondDelivered.data.deliveries.find((item) => item.id === 'DLV-1039')?.status, 'Completed')
+  assert.equal(secondBatch.status, 'Completed')
+  assert.ok(secondBatch.completedAt)
+  assert.ok(secondBatch.events.some((event) => event.type === 'Batch completed'))
+})
+
+test('a batch respects partner capacity and a cancelled current order leaves other orders untouched', () => {
+  const frame = identifyMainAdmin(frameWithDemo())
+  const partner = frame.data.partners.find((item) => item.id === 'DP-0182')!
+  partner.maxActiveOrders = 1
+  const rejected = apply(frame, {
+    type: 'batch.create',
+    batchId: 'BAT-0003',
+    orderIds: ['DLV-1046', 'DLV-1039'],
+    partnerId: partner.id,
+    reason: 'Capacity should reject this batch.',
+  })
+  assert.equal(rejected.feedback?.kind, 'error')
+  assert.match(rejected.feedback?.message ?? '', /allows 1/i)
+  assert.equal(rejected.data.batches.length, 0)
+
+  partner.maxActiveOrders = 3
+  const created = apply(frame, {
+    type: 'batch.create',
+    batchId: 'BAT-0004',
+    orderIds: ['DLV-1046', 'DLV-1039'],
+    partnerId: partner.id,
+    reason: 'Cancellation test.',
+  })
+  expectSuccess(created)
+  const cancelled = apply(created, { type: 'delivery.cancel', deliveryId: 'DLV-1046', reason: 'Customer cancelled the first order.' })
+  const batch = cancelled.data.batches.find((item) => item.id === 'BAT-0004')!
+  assert.equal(cancelled.data.deliveries.find((item) => item.id === 'DLV-1046')?.status, 'Cancelled')
+  assert.equal(cancelled.data.deliveries.find((item) => item.id === 'DLV-1039')?.status, 'Pending')
+  assert.equal(batch.status, 'Pending assignment')
+  assert.equal(batch.partnerId, null)
+  assert.equal(batch.currentOrderId, null)
 })
 
 test('shared workflow hashing ignores sign-in metadata but detects real changes', () => {

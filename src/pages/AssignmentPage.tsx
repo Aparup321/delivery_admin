@@ -62,7 +62,7 @@ export function AssignmentPage({ data, delivery, open }: Props) {
   const entries = tab === 'Eligible' ? eligible : ineligible
   const selectedEntry = evaluations.find((entry) => entry.partner.id === selectedId && entry.eligible)
   const assigned = delivery.assignmentId ? data.assignments.find((item) => item.id === delivery.assignmentId && item.status === 'Active') : undefined
-  const assignable = canAssignDelivery(delivery)
+  const assignable = canAssignDelivery(delivery) && !delivery.batchId
   const canAssign = userCan(frame.data.user, 'assignment')
   const reassignmentBlocked = Boolean(assigned && (delivery.status === 'In Transit'
     || (delivery.liveStatus && !['assigned', 'rejected', 'cancelled'].includes(delivery.liveStatus))))
@@ -134,8 +134,9 @@ export function AssignmentPage({ data, delivery, open }: Props) {
     {liveAppConnected && <div className="notification-history-note"><Icon name="info" size={14} />Live partner-app data is connected. Only partners linked to a delivery_app account can receive app orders.{!liveRecordsLoaded && ' No live partner records are loaded yet; use Refresh availability or open Partner app data.'}{liveRecordsLoaded && <> Link an unlinked partner from <button className="text-link" onClick={() => open('/admin/partners?view=app')}>Partner app data</button> before assigning.</>}</div>}
     {reassignmentBlocked && <div className="exception-banner"><Icon name="shield" size={17} /><div><strong>Reassignment blocked after acceptance</strong><span>The partner has accepted or started this delivery. Cancel the order if it must be removed; otherwise the current assignment stays with the partner.</span></div></div>}
     {delivery.cancelledByPartner && <div className="soft-notice"><Icon name="alert" size={15} /><span>The assigned partner cancelled this delivery{delivery.cancellationReason ? `: ${delivery.cancellationReason}` : '.'} Choose another eligible partner below to reassign the same order.</span></div>}
+    {delivery.batchId && <div className="soft-notice"><Icon name="route" size={15} /><span>This order belongs to batch <button className="text-link" onClick={() => open(`/admin/batches/${delivery.batchId}`)}>{delivery.batchId}</button>. Reassign or cancel the batch from the batch screen; the order keeps its own assignment and OTP.</span></div>}
     {delivery.status === 'Delayed' && <div className="exception-banner"><Icon name="alert" size={17} /><div><strong>This delivery is delayed</strong><span>Assignment changes are allowed, but the delay and current milestone remain unchanged.</span></div></div>}
-    {!assignable && <EmptyState title={`This delivery is ${delivery.status.toLowerCase()}`} detail="Completed or cancelled deliveries cannot be assigned. Return to the delivery record to review its history." action={<Button onClick={() => open(`/admin/deliveries/${delivery.id}`)}>Back to delivery</Button>} />}
+    {!assignable && !delivery.batchId && <EmptyState title={`This delivery is ${delivery.status.toLowerCase()}`} detail="Completed or cancelled deliveries cannot be assigned. Return to the delivery record to review its history." action={<Button onClick={() => open(`/admin/deliveries/${delivery.id}`)}>Back to delivery</Button>} />}
 
     {assignable && <div className="assignment-workspace">
       <Panel className="candidate-panel">

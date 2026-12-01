@@ -67,6 +67,9 @@ export interface LiveDelivery {
   customerUid: string | null
   note: string | null
   dropOtp: string | null
+  /** Batch membership written by the Admin App; ignored by the Partner App. */
+  batchId: string | null
+  batchSequence: number | null
   requestedAt: string | null
   acceptedAt: string | null
   completedAt: string | null
@@ -148,6 +151,7 @@ function normalizeLiveDelivery(document: unknown): LiveDelivery | null {
     && !partnerUid
     && adminStatus === 'Pending'
   const proofRecord = isRecord(fields.proof) ? fields.proof : null
+  const batchSequence = asNumber(fields.batchSequence)
   const proof: LiveDeliveryProof | null =
     proofRecord && asText(proofRecord.verifiedAt)
       ? {
@@ -193,6 +197,8 @@ function normalizeLiveDelivery(document: unknown): LiveDelivery | null {
     customerUid: asText(fields.customerUid) || null,
     note: asText(fields.note) || null,
     dropOtp: asText(fields.dropOtp) || null,
+    batchId: asText(fields.batchId) || null,
+    batchSequence: batchSequence > 0 ? Math.round(batchSequence) : null,
     requestedAt: asText(fields.requestedAt) || null,
     acceptedAt: asText(fields.acceptedAt) || null,
     completedAt: asText(fields.completedAt) || null,

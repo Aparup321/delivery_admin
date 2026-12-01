@@ -41,11 +41,11 @@ export function DeliveryDetailPage({ data, delivery, open }: Props) {
   const localAccepts = Boolean(delivery.liveStatus && !['assigned', 'rejected', 'cancelled'].includes(delivery.liveStatus))
   const nextMilestone = delivery.milestones.findIndex((milestone) => !milestone.completedAt)
   const isTerminal = delivery.status === 'Completed' || delivery.status === 'Cancelled'
-  const canReassign = canAssignDelivery(delivery)
+  const canReassign = canAssignDelivery(delivery) && !delivery.batchId
   const canOperate = userCan(frame.data.user, 'assignment')
   const canManage = userCan(frame.data.user, 'delivery-management')
   const partnerAccepted = Boolean(currentAssignment && (delivery.status === 'In Transit' || liveAccepts || localAccepts))
-  const canRemovePartner = Boolean(currentAssignment && !partnerAccepted && delivery.status === 'Assigned' && canOperate && !isTerminal)
+  const canRemovePartner = Boolean(currentAssignment && !partnerAccepted && delivery.status === 'Assigned' && canOperate && !isTerminal && !delivery.batchId)
   const paymentAmount = deliveryPaymentAmount(delivery)
   const mapRoute = useMemo(() => ({
     approximate: liveDelivery ? false : !hasServiceAreaCoordinate(delivery.pickup) || !hasServiceAreaCoordinate(delivery.drop),
@@ -72,6 +72,7 @@ export function DeliveryDetailPage({ data, delivery, open }: Props) {
     {delivery.publicationStatus && delivery.publicationStatus !== 'Published' && <div className={`soft-notice ${delivery.publicationStatus === 'Failed' ? 'error-notice' : ''}`}><Icon name={delivery.publicationStatus === 'Failed' ? 'alert' : 'info'} size={15} /><span>{delivery.publicationStatus === 'Not linked' ? 'This partner is not linked to delivery_app, so no order was sent.' : delivery.publicationStatus === 'Pending' ? 'Publishing this order to delivery_app…' : `Publishing failed${delivery.publishError ? `: ${delivery.publishError}` : '.'}`}</span>{delivery.publicationStatus === 'Failed' && <Button size="small" variant="quiet" onClick={retryPartnerAppWrites}>Retry publish</Button>}</div>}
     {delivery.status === 'Delayed' && <div className="exception-banner"><Icon name="alert" size={17} /><div><strong>Delivery delayed · underlying milestone preserved</strong><span>{delivery.delayReason || 'No reason recorded.'} · Current progress: {delivery.milestones.filter((item) => item.completedAt).length} of 6 milestones</span></div></div>}
     {delivery.cancelledByPartner && <div className="soft-notice"><Icon name="alert" size={15} /><span><strong>Partner cancelled this delivery.</strong>{delivery.cancellationReason ? ` ${delivery.cancellationReason}.` : ''} It is ready to be reassigned from the assignment screen.</span></div>}
+    {delivery.batchId && <div className="soft-notice"><Icon name="route" size={15} /><span><strong>Part of batch <button className="text-link" onClick={() => open(`/admin/batches/${delivery.batchId}`)}>{delivery.batchId}</button>.</strong>{delivery.batchSequence ? ` Planned stop ${delivery.batchSequence}.` : ''} The order keeps its own status, milestones, and delivery OTP.</span></div>}
     {assignedPartner?.needsOperationalReview && <div className="exception-banner exception-review"><Icon name="shield" size={17} /><div><strong>Partner requires an operational review</strong><span>The partner’s availability changed while this assignment was active. Assignment history is preserved; review the operational handoff.</span></div></div>}
 
     <div className="detail-main-grid">

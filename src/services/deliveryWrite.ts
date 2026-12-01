@@ -106,6 +106,9 @@ export interface DeliveryAssignmentWrite {
   note: string | null
   /** 4-digit code the customer reads out; empty when the console has none. */
   dropOtp: string | null
+  /** Batch membership written by the console; the Partner App ignores it. */
+  batchId?: string | null
+  batchSequence?: number | null
   /** Absolute offer deadline for the partner's response window. */
   expiresAt: string
   requestedAt: string
@@ -159,6 +162,8 @@ export async function writeDeliveryAssignment(write: DeliveryAssignmentWrite): P
       collectAmount: write.collectAmount,
       note: write.note,
       dropOtp: write.dropOtp,
+      ...(write.batchId ? { batchId: write.batchId } : {}),
+      ...(write.batchSequence ? { batchSequence: write.batchSequence } : {}),
       expiresAt: write.expiresAt,
       requestedAt: write.requestedAt,
       acceptedAt: null,

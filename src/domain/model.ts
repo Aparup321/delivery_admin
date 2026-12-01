@@ -9,6 +9,7 @@ export const DELIVERY_MILESTONES = [
 
 export type DeliveryMilestoneName = (typeof DELIVERY_MILESTONES)[number]
 export type DeliveryStatus = 'Pending' | 'Unassigned' | 'Assigned' | 'In Transit' | 'Delayed' | 'Completed' | 'Cancelled'
+export type BatchStatus = 'Pending assignment' | 'Assigned' | 'Accepted' | 'In progress' | 'Partially completed' | 'Completed' | 'Cancelled'
 export type PackageSize = 'Small' | 'Medium' | 'Large' | 'Extra large'
 export type VehicleType = 'Bike' | 'Scooter' | 'Van' | 'Bicycle' | 'On foot'
 export type PartnerAvailability = 'Available' | 'On Delivery' | 'Offline' | 'Restricted' | 'Suspended'
@@ -43,12 +44,22 @@ export type AuditEventType =
   | 'Assignment offer created'
   | 'Assignment offer rejected'
   | 'Assignment offer timed out'
+  | 'Batch created'
+  | 'Batch order added'
+  | 'Batch order removed'
+  | 'Batch assigned'
+  | 'Batch reassigned'
+  | 'Batch order dispatched'
+  | 'Batch progress updated'
+  | 'Batch cancelled'
+  | 'Batch completed'
   | 'Partner created'
   | 'Partner restricted'
   | 'Partner suspended'
   | 'Partner suspension expired'
   | 'Partner availability changed'
   | 'Partner eligibility changed'
+  | 'Partner capacity changed'
   | 'Document verification updated'
   | 'Application approved'
   | 'Application rejected'
@@ -100,6 +111,10 @@ export interface Delivery {
   cancelledByPartner?: boolean
   /** Latest cancellation reason from the console or partner app. */
   cancellationReason?: string | null
+  /** Batch this order belongs to; each order keeps its own lifecycle. */
+  batchId?: string | null
+  /** Position of this order in the batch's planned sequence. */
+  batchSequence?: number | null
   milestones: DeliveryMilestone[]
   /** Job type shown in the partner app; defaults to Grocery when absent. */
   category?: 'Grocery' | 'Restaurant'
@@ -122,6 +137,70 @@ export interface Delivery {
   /** Whether the order offer reached delivery_app. */
   publicationStatus?: 'Not linked' | 'Pending' | 'Published' | 'Failed' | null
   publishError?: string | null
+}
+
+export interface BatchStop {
+  sequence: number
+  type: 'pickup' | 'drop'
+  deliveryId: string
+  label: string
+  address: string
+  location: DeliveryLocation | null
+  scheduledAt: string | null
+  completedAt: string | null
+}
+
+export interface BatchRoutePlan {
+  stops: BatchStop[]
+  totalDistanceKm: number
+  totalDurationMinutes: number
+  pickupSpreadKm: number
+  dropSpreadKm: number
+  detourPercent: number
+  provider: 'OSRM' | 'Haversine fallback'
+  calculatedAt: string
+  warnings: string[]
+}
+
+export interface BatchEvent {
+  id: string
+  type:
+    | 'Batch created'
+    | 'Order added'
+    | 'Order removed'
+    | 'Partner assigned'
+    | 'Partner reassigned'
+    | 'Order dispatched'
+    | 'Progress updated'
+    | 'Batch cancelled'
+    | 'Batch completed'
+  actor: string
+  actorRole: 'Administrator' | 'Partner' | 'System'
+  reason: string | null
+  at: string
+  detail: string
+}
+
+export interface DeliveryBatch {
+  id: string
+  orderIds: string[]
+  partnerId: string | null
+  partnerAppUid: string | null
+  status: BatchStatus
+  capacity: number
+  createdAt: string
+  createdBy: string
+  assignedAt: string | null
+  assignedBy: string | null
+  acceptedAt: string | null
+  completedAt: string | null
+  cancelledAt: string | null
+  cancellationReason: string | null
+  /** Order currently dispatched to the partner in sequential dispatch mode. */
+  currentOrderId: string | null
+  route: BatchRoutePlan | null
+  events: BatchEvent[]
+  updatedAt: string
 }
 
 export interface VerificationHistoryEntry {
@@ -242,6 +321,8 @@ export interface Partner {
   partnerAppUid: string | null
   /** Payout UPI copied from delivery_app; read-only in the console. */
   upiId?: string | null
+  /** Maximum number of orders that may be grouped into one batch. Defaults to 3. */
+  maxActiveOrders?: number
   /** Where the directory record originated. */
   source?: 'admin' | 'delivery_app'
 }
@@ -293,6 +374,8 @@ export interface LiveOrderSnapshot {
   customerUid?: string | null
   note: string | null
   dropOtp: string | null
+  batchId?: string | null
+  batchSequence?: number | null
   requestedAt: string | null
   acceptedAt: string | null
   completedAt: string | null
@@ -355,7 +438,7 @@ export interface AuditLogEntry {
   eventType: AuditEventType
   operator: string
   operatorRole: AdminRole
-  targetType: 'Delivery' | 'Partner' | 'Document' | 'Offer' | 'Application' | 'Settings' | 'Admin user' | 'Local data'
+  targetType: 'Delivery' | 'Partner' | 'Document' | 'Offer' | 'Application' | 'Batch' | 'Settings' | 'Admin user' | 'Local data'
   targetId: string
   previousValue: string
   newValue: string
@@ -418,6 +501,7 @@ export interface OperationsState {
   documents: PartnerDocument[]
   assignments: Assignment[]
   offers: AssignmentOffer[]
+  batches: DeliveryBatch[]
   partnerHistory: PartnerHistoryEntry[]
   notifications: NotificationRecord[]
   auditLogs: AuditLogEntry[]

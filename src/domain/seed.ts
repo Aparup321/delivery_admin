@@ -1,5 +1,6 @@
 import { createDefaultAdmin, createDemoAdminDirectory } from './admin.ts'
 import { applyFirebaseConnectionDefaults } from '../config/firebase.ts'
+import { DEFAULT_BATCH_CAPACITY } from './batches.ts'
 import { DELIVERY_MILESTONES, type Assignment, type AuditLogEntry, type Delivery, type DeliveryMilestone, type DocumentType, type OperationsSettings, type OperationsState, type Partner, type PartnerAppConfig, type PartnerApplication, type PartnerDocument, type PartnerHistoryEntry } from './model.ts'
 
 const requiredDocuments: DocumentType[] = ['Identity proof', 'Driving licence', 'Vehicle registration']
@@ -221,6 +222,7 @@ export function createEmptyState(): OperationsState {
     documents: [],
     assignments: [],
     offers: [],
+    batches: [],
     partnerHistory: [],
     notifications: [],
     auditLogs: [],
@@ -232,7 +234,7 @@ export function createEmptyState(): OperationsState {
 
 export function createDemoState(timestamp = Date.now()): OperationsState {
   const now = timestamp
-  const partners = makePartners(now)
+  const partners = makePartners(now).map((partner) => ({ ...partner, maxActiveOrders: DEFAULT_BATCH_CAPACITY }))
   const deliveries = [
     makeDelivery(now, { id: 'DLV-1048', pickup: 'Barasat', drop: 'New Town', packageSize: 'Small', weight: 2.1, status: 'In Transit', partnerId: 'DP-0192', scheduledOffset: -24, endOffset: 65, completedMilestones: 4, createdOffset: -85 }),
     makeDelivery(now, { id: 'DLV-1047', pickup: 'Dum Dum', drop: 'Salt Lake', packageSize: 'Medium', weight: 4.4, status: 'Assigned', partnerId: 'DP-0189', scheduledOffset: 18, endOffset: 118, completedMilestones: 1, createdOffset: -54 }),
@@ -307,6 +309,7 @@ export function createDemoState(timestamp = Date.now()): OperationsState {
     documents,
     assignments,
     offers: [],
+    batches: [],
     partnerHistory: makePartnerHistory(now),
     notifications,
     auditLogs: logs,

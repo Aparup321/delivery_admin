@@ -57,6 +57,7 @@ export interface SharedWorkflowPayload {
   documents: OperationsState['documents']
   assignments: OperationsState['assignments']
   offers: OperationsState['offers']
+  batches: OperationsState['batches']
   partnerHistory: OperationsState['partnerHistory']
   notifications: OperationsState['notifications']
   auditLogs: OperationsState['auditLogs']
@@ -87,6 +88,7 @@ export function toSharedPayload(state: OperationsState): SharedWorkflowPayload {
     documents: state.documents,
     assignments: state.assignments,
     offers: state.offers,
+    batches: state.batches,
     partnerHistory: state.partnerHistory,
     notifications: state.notifications,
     auditLogs: state.auditLogs,
@@ -105,6 +107,7 @@ export function mergeSharedPayload(current: OperationsState, payload: Partial<Sh
     documents: Array.isArray(payload.documents) ? payload.documents : current.documents,
     assignments: Array.isArray(payload.assignments) ? payload.assignments : current.assignments,
     offers: Array.isArray(payload.offers) ? payload.offers : current.offers,
+    batches: Array.isArray(payload.batches) ? payload.batches : current.batches,
     partnerHistory: Array.isArray(payload.partnerHistory) ? payload.partnerHistory : current.partnerHistory,
     notifications: Array.isArray(payload.notifications) ? payload.notifications : current.notifications,
     auditLogs: Array.isArray(payload.auditLogs) ? payload.auditLogs : current.auditLogs,

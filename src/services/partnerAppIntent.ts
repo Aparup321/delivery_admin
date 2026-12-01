@@ -75,6 +75,8 @@ export type PartnerAppWriteIntent =
     collectAmount: number | null
     note: string | null
     dropOtp: string | null
+    batchId?: string | null
+    batchSequence?: number | null
     expiresAt: string
     requestedAt: string
     at: string
@@ -265,6 +267,8 @@ export function buildPartnerAppWriteIntent(data: OperationsState, log: AuditLogE
       collectAmount: delivery.collectAmount ?? null,
       note: instructions && instructions !== 'No special instructions' ? instructions : null,
       dropOtp: assignment.dropOtp,
+      batchId: delivery.batchId ?? null,
+      batchSequence: delivery.batchSequence ?? null,
       expiresAt,
       requestedAt: log.timestamp,
       at: log.timestamp,

@@ -2,6 +2,7 @@ import { applyFirebaseConnectionDefaults } from '../config/firebase.ts'
 import { createDefaultAdmin, createDemoAdminDirectory, normalizeAdminAccess, normalizeAdminEmail } from '../domain/admin.ts'
 import type { AdminAccount, AdminSection, OperationsState, Permission } from '../domain/model'
 import { createEmptyState, DEMO_PARTNER_PHONES } from '../domain/seed.ts'
+import { DEFAULT_BATCH_CAPACITY } from '../domain/batches.ts'
 
 const STORAGE_KEY = 'picdrop-hopngo-operations-v4'
 
@@ -103,6 +104,9 @@ function normalizeSavedState(parsed: OperationsState): OperationsState {
       demoPhone: typeof partner.demoPhone === 'string' ? partner.demoPhone : DEMO_PARTNER_PHONES[partner.id] ?? null,
       suspendedUntil: typeof partner.suspendedUntil === 'string' ? partner.suspendedUntil : null,
       suspensionDays: typeof partner.suspensionDays === 'number' ? partner.suspensionDays : null,
+      maxActiveOrders: typeof partner.maxActiveOrders === 'number' && partner.maxActiveOrders >= 1
+        ? Math.min(10, Math.floor(partner.maxActiveOrders))
+        : DEFAULT_BATCH_CAPACITY,
       partnerAppUid: linkedRecordId(partner.partnerAppUid),
     })),
     applications: parsed.applications.map((application) => ({
@@ -129,6 +133,7 @@ function normalizeSavedState(parsed: OperationsState): OperationsState {
             : [],
         }))
       : [],
+    batches: Array.isArray(parsed.batches) ? parsed.batches : [],
   }
 }
 

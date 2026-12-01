@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { userCan } from '../domain/admin'
 import type { OperationsState, Partner } from '../domain/model'
 import { nextPartnerId } from '../domain/operations'
+import { DEFAULT_BATCH_CAPACITY, MAX_BATCH_ORDERS } from '../domain/batches'
 import { Button, formatDate, Icon, Panel, PanelHeading } from '../components/ui'
 import { useOperations } from '../state/OperationsProvider'
 
@@ -13,6 +14,7 @@ export function PartnerCreatePage({ data, open }: { data: OperationsState; open:
   const [vehicle, setVehicle] = useState<Partner['vehicle']>('Bike')
   const [areas, setAreas] = useState('')
   const [registration, setRegistration] = useState('')
+  const [maxActiveOrders, setMaxActiveOrders] = useState(String(DEFAULT_BATCH_CAPACITY))
   const [note, setNote] = useState('')
   const [createdId, setCreatedId] = useState<string | null>(null)
   const canCreate = userCan(frame.data.user, 'partner-management')
@@ -28,6 +30,7 @@ export function PartnerCreatePage({ data, open }: { data: OperationsState; open:
     setVehicle('Bike')
     setAreas('')
     setRegistration('')
+    setMaxActiveOrders(String(DEFAULT_BATCH_CAPACITY))
     setNote('')
   }, [created?.id])
 
@@ -35,7 +38,7 @@ export function PartnerCreatePage({ data, open }: { data: OperationsState; open:
     event.preventDefault()
     if (!canCreate) return
     const partnerId = nextPartnerId(data)
-    dispatch({ type: 'partner.create', partnerId, name, phone, email, vehicle, serviceAreas: areas.split(','), registrationLast4: registration, note })
+    dispatch({ type: 'partner.create', partnerId, name, phone, email, vehicle, serviceAreas: areas.split(','), registrationLast4: registration, note, maxActiveOrders: Number(maxActiveOrders) })
     setCreatedId(partnerId)
   }
 
@@ -54,6 +57,7 @@ export function PartnerCreatePage({ data, open }: { data: OperationsState; open:
               <label className="field-label">Email address<input type="email" value={email} disabled={!canCreate} onChange={(event) => setEmail(event.target.value)} maxLength={120} placeholder="Optional" /></label>
               <label className="field-label">Vehicle<select value={vehicle} disabled={!canCreate} onChange={(event) => setVehicle(event.target.value as Partner['vehicle'])}><option>Bike</option><option>Scooter</option><option>Van</option><option>Bicycle</option><option>On foot</option></select></label>
               <label className="field-label">Registration last 4 digits<input inputMode="numeric" pattern="[0-9]{4}" value={registration} disabled={!canCreate} onChange={(event) => setRegistration(event.target.value.replace(/\D/g, '').slice(0, 4))} maxLength={4} placeholder="Optional · 1234" /><span className="field-help">Stored masked as WB-••-1234.</span></label>
+              <label className="field-label">Max orders per batch<input type="number" min={1} max={MAX_BATCH_ORDERS} value={maxActiveOrders} disabled={!canCreate} onChange={(event) => setMaxActiveOrders(event.target.value)} /><span className="field-help">Between 1 and {MAX_BATCH_ORDERS}. Defaults to {DEFAULT_BATCH_CAPACITY}.</span></label>
               <label className="field-label span-two">Service areas<input value={areas} disabled={!canCreate} onChange={(event) => setAreas(event.target.value)} required placeholder="Barasat, New Town, Rajarhat" /><span className="field-help">Separate multiple areas with commas. At least one area is required.</span></label>
               <label className="field-label span-two">Internal note (optional)<textarea rows={2} value={note} disabled={!canCreate} onChange={(event) => setNote(event.target.value)} maxLength={240} placeholder="Why this partner is being added" /></label>
             </div>
