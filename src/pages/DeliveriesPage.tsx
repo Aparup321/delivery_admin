@@ -13,7 +13,7 @@ import { hasServiceAreaCoordinate, serviceAreaCoordinate } from '../domain/servi
 import { localDateKey } from '../utils/date'
 
 const statusFilters = ['All', 'Pending', 'Unassigned', 'Assigned', 'In Transit', 'Delayed', 'Completed', 'Cancelled']
-type SortKey = 'priority' | 'scheduledStart' | 'id' | 'status' | 'pickup'
+type SortKey = 'priority' | 'createdAt' | 'scheduledStart' | 'id' | 'status' | 'pickup'
 type ActivityScope = 'created' | 'completed'
 type LocationLookup = 'idle' | 'searching' | 'choose' | 'found' | 'invalid' | 'error'
 interface LocationSuggestion {
@@ -574,8 +574,8 @@ export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', 
   const [packageSize, setPackageSize] = useState('All')
   const [scheduledDate, setScheduledDate] = useState('')
   const [assignmentState, setAssignmentState] = useState('All')
-  const [sortKey, setSortKey] = useState<SortKey>('priority')
-  const [ascending, setAscending] = useState(true)
+  const [sortKey, setSortKey] = useState<SortKey>('createdAt')
+  const [ascending, setAscending] = useState(false)
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<string[]>([])
   const [createOpen, setCreateOpen] = useState(false)
@@ -613,8 +613,8 @@ export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', 
       if (priority) return priority
       return a.scheduledStart.localeCompare(b.scheduledStart)
     }
-    const left = sortKey === 'scheduledStart' ? a.scheduledStart : sortKey === 'id' ? a.id : sortKey === 'status' ? a.status : a.pickup
-    const right = sortKey === 'scheduledStart' ? b.scheduledStart : sortKey === 'id' ? b.id : sortKey === 'status' ? b.status : b.pickup
+    const left = sortKey === 'createdAt' ? a.createdAt : sortKey === 'scheduledStart' ? a.scheduledStart : sortKey === 'id' ? a.id : sortKey === 'status' ? a.status : a.pickup
+    const right = sortKey === 'createdAt' ? b.createdAt : sortKey === 'scheduledStart' ? b.scheduledStart : sortKey === 'id' ? b.id : sortKey === 'status' ? b.status : b.pickup
     const comparison = left.localeCompare(right)
     return ascending ? comparison : -comparison
   }), [data, search, status, pickup, drop, partner, vehicle, packageSize, scheduledDate, activityDate, activityScope, assignmentState, sortKey, ascending])
@@ -652,7 +652,7 @@ export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', 
 
   function changeSort(next: SortKey) {
     if (sortKey === next) setAscending((value) => !value)
-    else { setSortKey(next); setAscending(true) }
+    else { setSortKey(next); setAscending(next === 'createdAt' ? false : true) }
   }
 
   function toggleVisible() {
