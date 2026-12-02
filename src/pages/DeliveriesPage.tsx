@@ -99,9 +99,14 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
   const [paymentMode, setPaymentMode] = useState<Delivery['paymentMode']>(delivery?.paymentMode ?? 'Prepaid')
   const [customerName, setCustomerName] = useState(delivery?.customerName ?? '')
   const [customerPhone, setCustomerPhone] = useState(delivery?.customerPhone ?? '')
-  const [customerUid, setCustomerUid] = useState(delivery?.customerUid ?? '')
-  const [orderValue, setOrderValue] = useState(delivery?.orderValue != null ? String(delivery.orderValue) : '')
-  const [collectAmount, setCollectAmount] = useState(delivery?.collectAmount != null ? String(delivery.collectAmount) : '')
+  const [orderValue, setOrderValue] = useState(() => {
+    const initialAmount = delivery
+      ? delivery.paymentMode === 'Cash on delivery'
+        ? delivery.collectAmount ?? delivery.orderValue
+        : delivery.orderValue ?? delivery.collectAmount
+      : null
+    return initialAmount != null ? String(initialAmount) : ''
+  })
   const [earnings, setEarnings] = useState(delivery?.partnerEarnings != null ? String(delivery.partnerEarnings) : '')
   const [vehicle, setVehicle] = useState<VehicleType | 'Any'>(delivery?.vehicleRequirement ?? 'Any')
   const [start, setStart] = useState(() => localInputValue(delivery ? new Date(delivery.scheduledStart) : new Date(Date.now() + 60 * 60_000)))
@@ -306,28 +311,14 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
     if (customerPhone.trim() && !/^[6-9]\d{9}$/.test(phone)) {
       next.customerPhone = 'Enter a valid 10-digit Indian mobile number starting with 6–9.'
     }
-    const uid = customerUid.trim()
-    if (uid && (uid.length > 128 || /\s/.test(uid))) {
-      next.customerUid = 'Enter the customer Firebase Auth UID without spaces (max 128 characters).'
-    }
 
-    const order = parseAmount(orderValue)
-    if (orderValue.trim() && (order === null || !Number.isFinite(order) || order < 0 || order > 10_000_000)) {
-      next.orderValue = 'Enter a valid order value up to ₹1,00,00,000.'
-    }
-    if (paymentMode === 'UPI' && (order === null || !Number.isFinite(order) || order <= 0)) {
-      next.orderValue = 'Enter the order value so the partner QR can collect the UPI payment.'
-    }
-
-    const collect = parseAmount(collectAmount)
-    if (collectAmount.trim() && (collect === null || !Number.isFinite(collect) || collect <= 0 || collect > 10_000_000)) {
-      next.collectAmount = 'Enter a valid cash amount up to ₹1,00,00,000.'
-    }
-    if (paymentMode === 'Cash on delivery' && collect === null && order === null) {
-      next.collectAmount = 'Enter the cash amount the partner must collect.'
-    }
-    if (collect !== null && order !== null && collect > order) {
-      next.collectAmount = 'The COD amount cannot be more than the order value.'
+    const amount = parseAmount(orderValue)
+    if (paymentMode !== 'Prepaid') {
+      if (amount === null || !Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) {
+        next.orderValue = paymentMode === 'UPI'
+          ? 'Enter the order value so the partner QR can collect the UPI payment.'
+          : 'Enter the cash amount the partner must collect.'
+      }
     }
 
     const payout = parseAmount(earnings)
@@ -358,8 +349,7 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!validateForm()) return
-    const order = parseAmount(orderValue)
-    const collect = parseAmount(collectAmount)
+    const amount = paymentMode === 'Prepaid' ? null : parseAmount(orderValue)
     const details = {
       pickup,
       drop,
@@ -377,9 +367,8 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
       earnings: parseAmount(earnings),
       customerName: customerName.trim() || undefined,
       customerPhone: phoneDigits(customerPhone) || undefined,
-      customerUid: customerUid.trim() || undefined,
-      orderValue: order,
-      collectAmount: paymentMode === 'Cash on delivery' ? collect ?? order : null,
+      orderValue: amount,
+      collectAmount: paymentMode === 'Cash on delivery' ? amount : null,
     }
     if (delivery) {
       dispatch({ type: 'delivery.update', deliveryId: delivery.id, ...details })
@@ -499,12 +488,10 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
         <label className="field-label">Package size<select value={packageSize} onChange={(event) => setPackageSize(event.target.value as PackageSize)}><option>Small</option><option>Medium</option><option>Large</option><option>Extra large</option></select></label>
         <label className={`field-label ${errors.weight ? 'has-error' : ''}`}>Estimated weight (kg)<input type="number" min="0.1" max="100" step="0.1" data-delivery-field="weight" aria-invalid={Boolean(errors.weight)} value={weight} onChange={(event) => setWeight(event.target.value)} required /><FieldError message={errors.weight} /></label>
         <label className={`field-label ${errors.itemCount ? 'has-error' : ''}`}>Item count<input type="number" min="1" max="99" step="1" data-delivery-field="itemCount" aria-invalid={Boolean(errors.itemCount)} value={itemCount} onChange={(event) => setItemCount(event.target.value)} required /><FieldError message={errors.itemCount} /></label>
-        <label className={`field-label ${errors.paymentMode ? 'has-error' : ''}`}>Payment mode<select data-delivery-field="paymentMode" value={paymentMode} onChange={(event) => setPaymentMode(event.target.value as Delivery['paymentMode'])}><option>Prepaid</option><option>Cash on delivery</option><option>UPI</option></select><small className="field-help">UPI shows a payment QR in the partner app. Cash on delivery shows the amount to collect.</small><FieldError message={errors.paymentMode} /></label>
-        <label className={`field-label ${errors.customerName ? 'has-error' : ''}`}>Customer name<input data-delivery-field="customerName" maxLength={80} value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="Name shared with the partner" /><FieldError message={errors.customerName} /></label>
-        <label className={`field-label ${errors.customerPhone ? 'has-error' : ''}`}>Customer phone<input inputMode="tel" data-delivery-field="customerPhone" aria-invalid={Boolean(errors.customerPhone)} value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} placeholder="10-digit mobile number" /><FieldError message={errors.customerPhone} /></label>
-        <label className={`field-label ${errors.customerUid ? 'has-error' : ''}`}>Customer app UID (optional)<input data-delivery-field="customerUid" aria-invalid={Boolean(errors.customerUid)} maxLength={128} value={customerUid} onChange={(event) => setCustomerUid(event.target.value)} placeholder="Firebase Auth UID for delivery chat" /><small className="field-help">Only needed when the ordering app supplies the customer's Firebase UID.</small><FieldError message={errors.customerUid} /></label>
-        <label className={`field-label ${errors.orderValue ? 'has-error' : ''}`}>Order value (₹)<input type="number" min="0" step="1" data-delivery-field="orderValue" aria-invalid={Boolean(errors.orderValue)} value={orderValue} onChange={(event) => setOrderValue(event.target.value)} placeholder={paymentMode === 'UPI' ? 'Required for the partner QR' : 'e.g. 450'} /><FieldError message={errors.orderValue} /></label>
-        <label className={`field-label ${errors.collectAmount ? 'has-error' : ''}`}>COD amount to collect (₹)<input type="number" min="0" step="1" data-delivery-field="collectAmount" aria-invalid={Boolean(errors.collectAmount)} value={collectAmount} onChange={(event) => setCollectAmount(event.target.value)} placeholder="Leave blank to use the order value" disabled={paymentMode !== 'Cash on delivery'} /><FieldError message={errors.collectAmount} /></label>
+        <label className={`field-label ${errors.paymentMode ? 'has-error' : ''}`}>Payment mode<select data-delivery-field="paymentMode" value={paymentMode} onChange={(event) => setPaymentMode(event.target.value as Delivery['paymentMode'])}><option>Prepaid</option><option>Cash on delivery</option><option>UPI</option></select><small className="field-help">UPI shows a payment QR. Cash on delivery shows the amount to collect. Prepaid has no amount field.</small><FieldError message={errors.paymentMode} /></label>
+        {paymentMode !== 'Prepaid' && <label className={`field-label ${errors.orderValue ? 'has-error' : ''}`}>{paymentMode === 'Cash on delivery' ? 'COD amount to collect (₹)' : 'Order value (₹)'}<input type="number" min="1" step="1" data-delivery-field="orderValue" aria-invalid={Boolean(errors.orderValue)} value={orderValue} onChange={(event) => setOrderValue(event.target.value)} placeholder={paymentMode === 'Cash on delivery' ? 'Cash the partner must collect' : 'Value shown on the partner QR'} /><small className="field-help">{paymentMode === 'Cash on delivery' ? 'The partner collects this amount from the customer.' : 'The partner uses this amount for the UPI payment QR.'}</small><FieldError message={errors.orderValue} /></label>}
+        <label className={`field-label ${errors.customerName ? 'has-error' : ''}`}>Customer name (optional)<input type="text" name="customerName" autoComplete="name" data-delivery-field="customerName" aria-invalid={Boolean(errors.customerName)} maxLength={80} value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="Name shared with the partner" /><FieldError message={errors.customerName} /></label>
+        <label className={`field-label ${errors.customerPhone ? 'has-error' : ''}`}>Customer phone (optional)<input type="tel" name="customerPhone" autoComplete="tel" inputMode="tel" maxLength={20} data-delivery-field="customerPhone" aria-invalid={Boolean(errors.customerPhone)} value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value.replace(/[^\d+\s()-]/g, '').slice(0, 20))} placeholder="10-digit mobile number" /><small className="field-help">Used only for the customer handover contact.</small><FieldError message={errors.customerPhone} /></label>
         <label className={`field-label ${errors.earnings ? 'has-error' : ''}`}>Partner payout (₹)<input type="number" min="0" step="1" data-delivery-field="earnings" aria-invalid={Boolean(errors.earnings)} value={earnings} onChange={(event) => setEarnings(event.target.value)} placeholder={suggestedEarnings ? `Suggested ₹${suggestedEarnings}` : 'e.g. 95'} /><FieldError message={errors.earnings} /></label>
         <label className="field-label">Vehicle requirement<select value={vehicle} onChange={(event) => setVehicle(event.target.value as VehicleType | 'Any')}><option>Any</option><option>Bike</option><option>Scooter</option><option>Van</option><option>Bicycle</option><option>On foot</option></select></label>
         <label className={`field-label ${errors.start ? 'has-error' : ''}`}>Pickup / delivery window start<input type="datetime-local" data-delivery-field="start" aria-invalid={Boolean(errors.start)} value={start} onChange={(event) => setStart(event.target.value)} required /><FieldError message={errors.start} /></label>
@@ -720,7 +707,7 @@ export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', 
               <td><button className="record-id" onClick={() => open(`/admin/deliveries/${delivery.id}`)}>{delivery.id}</button><small className="cell-subtext">{formatDate(delivery.createdAt, { month: 'short', day: 'numeric' })}</small></td>
               <td><span className="route-cell">{delivery.pickup}<Icon name="arrow" size={13} />{delivery.drop}</span><small className="cell-subtext">{delivery.vehicleRequirement === 'Any' ? 'Any vehicle' : `${delivery.vehicleRequirement} required`}</small></td>
               <td><strong className="package-value">{delivery.packageSize}</strong><small className="cell-subtext">{delivery.estimatedWeightKg > 0 ? `${delivery.estimatedWeightKg.toFixed(1)} kg` : 'Weight not provided'}</small></td>
-              <td><span className="payment-cell">{deliveryPaymentLabel(delivery)}</span><small className="cell-subtext">{delivery.customerUid ? 'Customer chat UID set' : 'No customer chat UID'}</small></td>
+              <td><span className="payment-cell">{deliveryPaymentLabel(delivery)}</span><small className="cell-subtext">{delivery.customerName || (delivery.customerPhone ? 'Customer phone on file' : 'No customer contact')}</small></td>
               <td><strong className="window-value">{formatDate(delivery.scheduledStart, { hour: 'numeric', minute: '2-digit' })} – {formatDate(delivery.scheduledEnd, { hour: 'numeric', minute: '2-digit' })}</strong><small className="cell-subtext">{formatDate(delivery.scheduledStart, { month: 'short', day: 'numeric' })}</small></td>
               <td>{assigned ? <button className="partner-link" onClick={() => open(`/admin/partners/${assigned.id}`)}><span className="mini-avatar">{assigned.name.split(' ').map((part) => part[0]).join('').replace('.', '')}</span><span><b>{assigned.name}</b><small>{assigned.id}</small></span></button> : <span className="unassigned-cell">Unassigned</span>}</td>
               <td><StatusBadge status={delivery.status} />{delivery.batchId && <button className="table-record-link" onClick={() => open(`/admin/batches/${delivery.batchId}`)}>{delivery.batchId}</button>}{delivery.publicationStatus && delivery.publicationStatus !== 'Published' && <small className={`publish-state publish-${delivery.publicationStatus.toLowerCase().replace(/\s+/g, '-')}`}>{delivery.publicationStatus}</small>}</td>
