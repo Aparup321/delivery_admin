@@ -73,3 +73,28 @@ the tab is hidden and for the rest of the day when Firestore answers
 Partner App uses Firestore SDK `onSnapshot` listeners. Moving the Admin App to
 the Firebase Web SDK is the next step for true bidirectional realtime listeners;
 do not claim zero-latency Admin updates while the REST fallback is enabled.
+
+## Admin data connections added in the current app
+
+- Partner profiles, `partner_documents`, `vehicles`, presence heartbeats and
+  `training_progress` are read from `delivery-231a0` after Firebase sign-in.
+  Training is shown as a completed/total module count on the partner profile
+  and KYC details; it never gates eligibility by itself.
+- Manual job creation records operator provenance in the shared
+  `admin_state/operations` document: an untrusted external reference, seller
+  contact, verification method/evidence, operator identity and timestamp.
+  The UI labels these jobs **Operator-entered · not verified against NOMAD**.
+  A recent delivery with the same external reference and seller is rejected as
+  a duplicate candidate.
+- Unassigned jobs live in the shared workflow document. Assigning a partner
+  publishes `deliveries/{deliveryId}`; reassignment uses an update mask that
+  excludes `dropOtp`, so legacy codes and future buyer-code fields survive.
+- The Admin App does not issue delivery OTPs. It reads whether the buyer app has
+  written `buyerOtp` and labels the state as buyer code issued, legacy code, or
+  code not issued. It never displays plaintext buyer codes.
+- A partner rejection after acceptance is ignored by the Admin reconciler and
+  recorded as an invalid transition. The Partner App rules still need to deny
+  that write; the Admin client cannot enforce another client's rules.
+- A live single offer past `expiresAt` is shown as expired and can be released
+  manually by reassignment or Remove partner. Automatic release requires a
+  server-side sweep to avoid racing an acceptance.
