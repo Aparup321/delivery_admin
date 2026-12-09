@@ -1,5 +1,5 @@
-import { coordinateDistanceKm, estimateEtaMinutes } from './estimates.ts'
 import type {
+  BatchGroupingRule,
   BatchRoutePlan,
   BatchStatus,
   BatchStop,
@@ -13,7 +13,8 @@ import { getPartnerEligibility } from './operations.ts'
 import { serviceAreaCoordinate } from './serviceAreas.ts'
 
 export const DEFAULT_BATCH_CAPACITY = 3
-export const MAX_BATCH_ORDERS = 10
+export const MAX_BATCH_ORDERS = 3
+export const MIN_BATCH_ORDERS = 2
 
 export interface BatchOrderEligibility {
   eligible: boolean
@@ -28,24 +29,24 @@ export interface BatchPartnerEligibility {
   activeOrderCount: number
 }
 
+export interface BatchGroupingResult {
+  eligible: boolean
+  rule: BatchGroupingRule
+  reasons: string[]
+  warnings: string[]
+  pickupPincode: string | null
+  dropPincode: string | null
+}
+
+export function normalizePincode(value: string | null | undefined) {
+  const digits = (value ?? '').replace(/\D/g, '').slice(0, 6)
+  return digits.length === 6 ? digits : ''
+}
+
 function coordinateFor(delivery: Delivery, kind: 'pickup' | 'drop'): DeliveryLocation {
   return kind === 'pickup'
     ? delivery.pickupLocation ?? serviceAreaCoordinate(delivery.pickup)
     : delivery.dropLocation ?? serviceAreaCoordinate(delivery.drop)
-}
-
-function distanceBetween(left: DeliveryLocation, right: DeliveryLocation) {
-  return coordinateDistanceKm(left, right)
-}
-
-function pairwiseSpread(deliveries: Delivery[], kind: 'pickup' | 'drop') {
-  let spread = 0
-  for (let left = 0; left < deliveries.length; left += 1) {
-    for (let right = left + 1; right < deliveries.length; right += 1) {
-      spread = Math.max(spread, distanceBetween(coordinateFor(deliveries[left], kind), coordinateFor(deliveries[right], kind)))
-    }
-  }
-  return spread
 }
 
 function stopCompletedAt(delivery: Delivery, kind: 'pickup' | 'drop') {
@@ -54,96 +55,63 @@ function stopCompletedAt(delivery: Delivery, kind: 'pickup' | 'drop') {
 }
 
 /**
- * Builds a pickup-before-drop stop sequence using the same coordinate and ETA
- * helpers the console already uses for offers. The result is an estimate; the
- * batch UI can replace it with an OSRM road route when the routing service is
- * reachable.
+ * Builds a stop list in the exact order the operator selected. It deliberately
+ * does not optimise the route or estimate distance/travel time; the operator
+ * reviews the map and confirms the group.
  */
-export function buildBatchRoute(deliveries: Delivery[], at = new Date().toISOString()): BatchRoutePlan {
-  const orders = deliveries
-  const remaining = orders.map((delivery) => ({
-    delivery,
-    pickupDone: false,
-    dropDone: false,
-  }))
+export function buildManualBatchRoute(deliveries: Delivery[], at = new Date().toISOString()): BatchRoutePlan {
   const stops: BatchStop[] = []
-  const warnings: string[] = []
-  let current: DeliveryLocation | null = null
-
-  if (orders.some((delivery) => !delivery.pickupLocation || !delivery.dropLocation)) {
-    warnings.push('Some orders have no stored map coordinates; service-area coordinates were used for the route estimate.')
-  }
-
-  while (remaining.some((entry) => !entry.dropDone)) {
-    let best: { entry: typeof remaining[number]; kind: 'pickup' | 'drop'; location: DeliveryLocation; distance: number } | null = null
-    for (const entry of remaining) {
-      if (entry.dropDone) continue
-      const kind: 'pickup' | 'drop' = entry.pickupDone ? 'drop' : 'pickup'
-      const location: DeliveryLocation = coordinateFor(entry.delivery, kind)
-      const distance: number = current ? distanceBetween(current, location) : 0
-      if (!best || distance < best.distance) best = { entry, kind, location, distance }
+  for (const delivery of deliveries) {
+    for (const kind of ['pickup', 'drop'] as const) {
+      stops.push({
+        sequence: stops.length + 1,
+        type: kind,
+        deliveryId: delivery.id,
+        label: kind === 'pickup' ? delivery.pickup : delivery.drop,
+        address: kind === 'pickup' ? delivery.pickupAddress : delivery.dropAddress,
+        location: coordinateFor(delivery, kind),
+        scheduledAt: kind === 'pickup' ? delivery.scheduledStart : delivery.scheduledEnd,
+        completedAt: stopCompletedAt(delivery, kind),
+      })
     }
-    if (!best) break
-    const { entry, kind, location } = best
-    const sequence = stops.length + 1
-    stops.push({
-      sequence,
-      type: kind,
-      deliveryId: entry.delivery.id,
-      label: kind === 'pickup' ? entry.delivery.pickup : entry.delivery.drop,
-      address: kind === 'pickup' ? entry.delivery.pickupAddress : entry.delivery.dropAddress,
-      location,
-      scheduledAt: kind === 'pickup' ? entry.delivery.scheduledStart : entry.delivery.scheduledEnd,
-      completedAt: stopCompletedAt(entry.delivery, kind),
-    })
-    if (kind === 'pickup') entry.pickupDone = true
-    else entry.dropDone = true
-    current = location
   }
-
-  let totalDistanceKm = 0
-  let totalDurationMinutes = 0
-  for (let index = 1; index < stops.length; index += 1) {
-    const previous = stops[index - 1].location
-    const next = stops[index].location
-    if (!previous || !next) continue
-    const leg = distanceBetween(previous, next)
-    totalDistanceKm += leg
-    totalDurationMinutes += estimateEtaMinutes(leg)
-  }
-
-  const directDistanceKm = orders.reduce((sum, delivery) => (
-    sum + distanceBetween(coordinateFor(delivery, 'pickup'), coordinateFor(delivery, 'drop'))
-  ), 0)
-  const detourPercent = directDistanceKm > 0
-    ? Math.max(0, Math.round(((totalDistanceKm - directDistanceKm) / directDistanceKm) * 100))
-    : 0
-  const pickupSpreadKm = pairwiseSpread(orders, 'pickup')
-  const dropSpreadKm = pairwiseSpread(orders, 'drop')
-
-  if (pickupSpreadKm > 8) warnings.push(`Pickup points are spread across ${pickupSpreadKm.toFixed(1)} km.`)
-  if (dropSpreadKm > 12) warnings.push(`Drop points are spread across ${dropSpreadKm.toFixed(1)} km.`)
-  if (detourPercent > 35) warnings.push(`The combined route is ${detourPercent}% longer than the individual trips.`)
-  const windows = orders
-    .map((delivery) => ({ start: Date.parse(delivery.scheduledStart), end: Date.parse(delivery.scheduledEnd) }))
-    .filter((window) => Number.isFinite(window.start) && Number.isFinite(window.end))
-  if (windows.length > 1) {
-    const latestStart = Math.max(...windows.map((window) => window.start))
-    const earliestEnd = Math.min(...windows.map((window) => window.end))
-    if (latestStart > earliestEnd) warnings.push('The order delivery windows do not overlap.')
-  }
-
   return {
     stops,
-    totalDistanceKm: Math.round(totalDistanceKm * 10) / 10,
-    totalDurationMinutes: Math.max(0, Math.round(totalDurationMinutes)),
-    pickupSpreadKm: Math.round(pickupSpreadKm * 10) / 10,
-    dropSpreadKm: Math.round(dropSpreadKm * 10) / 10,
-    detourPercent,
-    provider: 'Haversine fallback',
+    totalDistanceKm: 0,
+    totalDurationMinutes: 0,
+    pickupSpreadKm: 0,
+    dropSpreadKm: 0,
+    detourPercent: 0,
+    provider: 'Manual order',
     calculatedAt: at,
-    warnings,
+    warnings: ['Batch order is operator-selected. No route optimisation, distance, or travel-time estimate is applied.'],
   }
+}
+
+/** Grouping rule: matching 6-digit pickup/drop pincodes or explicit route confirmation. */
+export function getBatchGrouping(deliveries: Delivery[], routeConfirmed: boolean): BatchGroupingResult {
+  const reasons: string[] = []
+  const warnings: string[] = []
+  if (deliveries.length < MIN_BATCH_ORDERS) reasons.push(`Select at least ${MIN_BATCH_ORDERS} deliveries.`)
+  if (deliveries.length > MAX_BATCH_ORDERS) reasons.push(`A batch can contain at most ${MAX_BATCH_ORDERS} deliveries.`)
+  const pickupPincodes = deliveries.map((delivery) => normalizePincode(delivery.pickupPincode))
+  const dropPincodes = deliveries.map((delivery) => normalizePincode(delivery.dropPincode))
+  const commonPickup = pickupPincodes.every((pincode) => pincode && pincode === pickupPincodes[0]) ? pickupPincodes[0] : null
+  const commonDrop = dropPincodes.every((pincode) => pincode && pincode === dropPincodes[0]) ? dropPincodes[0] : null
+  if (deliveries.some((delivery) => !normalizePincode(delivery.pickupPincode))) warnings.push('Some orders have no valid 6-digit pickup pincode.')
+  if (deliveries.some((delivery) => !normalizePincode(delivery.dropPincode))) warnings.push('Some orders have no valid 6-digit drop pincode.')
+  if (commonPickup) {
+    return { eligible: reasons.length === 0, rule: 'Same pickup pincode', reasons, warnings, pickupPincode: commonPickup, dropPincode: commonDrop }
+  }
+  if (commonDrop) {
+    return { eligible: reasons.length === 0, rule: 'Same drop pincode', reasons, warnings, pickupPincode: commonPickup, dropPincode: commonDrop }
+  }
+  if (routeConfirmed) {
+    return { eligible: reasons.length === 0, rule: 'Operator route confirmation', reasons, warnings, pickupPincode: commonPickup, dropPincode: commonDrop }
+  }
+  reasons.push('Pickup pincodes do not match and drop pincodes do not match.')
+  reasons.push('Review the map and explicitly confirm that the deliveries follow the same route.')
+  return { eligible: false, rule: 'Not confirmed', reasons, warnings, pickupPincode: commonPickup, dropPincode: commonDrop }
 }
 
 /** Hard eligibility rules for putting an order into a new batch. */
@@ -170,8 +138,11 @@ export function getBatchOrderEligibility(state: OperationsState, delivery: Deliv
   if (!Number.isFinite(Date.parse(delivery.scheduledStart)) || !Number.isFinite(Date.parse(delivery.scheduledEnd))) {
     reasons.push('The delivery window is invalid')
   }
+  if (!delivery.pickupPincode || !delivery.dropPincode) {
+    warnings.push('Pickup and drop pincodes are incomplete; map confirmation will be required.')
+  }
   if (!delivery.pickupLocation || !delivery.dropLocation) {
-    warnings.push('Map coordinates are missing; service-area coordinates will be used.')
+    warnings.push('Map coordinates are missing; service-area coordinates will be used in the preview.')
   }
   return { eligible: reasons.length === 0, reasons: [...new Set(reasons)], warnings }
 }
@@ -187,17 +158,24 @@ export function activeOrderCountForPartner(state: OperationsState, partnerId: st
   }).length
 }
 
-/** Partner checks for a whole batch, including the batch-size capacity. */
+/**
+ * Partner checks for a whole batch. The caller must release previous batch
+ * assignments first so a reassignment is not blocked by its own old workload.
+ */
 export function getPartnerBatchEligibility(
   state: OperationsState,
   partner: Partner,
   deliveries: Delivery[],
   now = Date.now(),
 ): BatchPartnerEligibility {
-  const capacity = Math.max(1, partner.maxActiveOrders ?? DEFAULT_BATCH_CAPACITY)
+  const capacity = Math.min(MAX_BATCH_ORDERS, Math.max(1, partner.maxActiveOrders ?? DEFAULT_BATCH_CAPACITY))
   const reasons: string[] = []
   if (deliveries.length > capacity) {
     reasons.push(`Batch has ${deliveries.length} orders; ${partner.name} allows ${capacity}`)
+  }
+  const activeOrderCount = activeOrderCountForPartner(state, partner.id)
+  if (activeOrderCount > 0) {
+    reasons.push(`${partner.name} already has ${activeOrderCount} active order${activeOrderCount === 1 ? '' : 's'}; finish the current batch first`)
   }
   for (const delivery of deliveries) {
     const eligibility = getPartnerEligibility(state, partner, delivery, now)
@@ -209,22 +187,8 @@ export function getPartnerBatchEligibility(
     eligible: reasons.length === 0,
     reasons,
     capacity,
-    activeOrderCount: activeOrderCountForPartner(state, partner.id),
+    activeOrderCount,
   }
-}
-
-export function nextBatchOrder(batch: DeliveryBatch, deliveries: Delivery[]) {
-  for (const id of batch.orderIds) {
-    const delivery = deliveries.find((item) => item.id === id)
-    if (delivery
-      && delivery.status !== 'Completed'
-      && delivery.status !== 'Cancelled'
-      && !delivery.assignmentId
-      && delivery.id !== batch.currentOrderId) {
-      return delivery
-    }
-  }
-  return null
 }
 
 export function batchStatusFor(batch: DeliveryBatch, deliveries: Delivery[]): BatchStatus {
@@ -247,15 +211,15 @@ export function batchStatusFor(batch: DeliveryBatch, deliveries: Delivery[]): Ba
   const accepted = orders.some((delivery) => delivery.liveStatus === 'accepted' || delivery.liveStatus === 'pickup_arrived')
   if (accepted) return 'Accepted'
   if (orders.some((delivery) => delivery.status === 'Assigned')) return 'Assigned'
-  if (cancelled > 0) return 'Pending assignment'
   return 'Pending assignment'
 }
 
-export function batchDispatchState(batch: DeliveryBatch, delivery: Delivery) {
+export function batchChildState(batch: DeliveryBatch, delivery: Delivery) {
   if (delivery.status === 'Completed') return 'Delivered'
   if (delivery.status === 'Cancelled') return 'Cancelled'
-  if (batch.currentOrderId === delivery.id) return 'Dispatched'
-  return 'Queued'
+  if (delivery.batchId === batch.id && delivery.status === 'Assigned') return 'Published'
+  if (delivery.status === 'In Transit') return 'In progress'
+  return 'Pending'
 }
 
 export function nextBatchId(state: OperationsState) {

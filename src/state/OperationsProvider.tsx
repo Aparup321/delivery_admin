@@ -6,9 +6,9 @@ import { readPartnerAppToken } from '../services/partnerApp'
 import { fetchLiveDeliveriesCached } from '../services/liveDeliveries'
 import { hasFirebaseAdminSession } from '../services/firebaseAuth'
 import { activeQuotaMessage, blockQuotaUntilReset, clearQuotaBlock } from '../services/firestoreQuota'
-import { writeDeliveryAssignment, writeDeliveryCancellation, writeDeliveryDetails, writeDeliveryUnassign } from '../services/deliveryWrite'
+import { writeDeliveryAssignment, writeDeliveryBatchAssignment, writeDeliveryBatchCancellation, writeDeliveryBatchUnassign, writeDeliveryCancellation, writeDeliveryDetails, writeDeliveryUnassign } from '../services/deliveryWrite'
 import { buildPartnerAppWriteIntent, type PartnerAppWriteIntent } from '../services/partnerAppIntent'
-import { writeApplicationDecision, writePartnerAccountStatus } from '../services/partnerAppWrite'
+import { writeApplicationDecision, writePartnerAccountStatus, writePartnerProfile, writePartnerVehicle } from '../services/partnerAppWrite'
 import { loadPartnerWriteQueue, savePartnerWriteQueue } from '../services/partnerWriteQueue'
 import { clearDemoLocalWorkflow, hashSharedPayload, hasDemoLocalWorkflow, loadSharedWorkflow, markDemoLocalWorkflow, mergeSharedPayload, readSharedWorkflowMeta, saveSharedWorkflow, toSharedPayload, writeSharedWorkflowMeta } from '../services/sharedState'
 import { appReducer, type AppFrame, type OperationAction } from './operationsReducer'
@@ -258,6 +258,13 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
   }, [frame.data.offers])
 
   useEffect(() => {
+    const hasAssignedBatch = frame.data.batches.some((batch) => batch.status === 'Assigned' && batch.offerExpiresAt)
+    if (!hasAssignedBatch) return
+    const timer = window.setInterval(() => dispatch({ type: 'batch.expire-due', now: Date.now() }), 5_000)
+    return () => window.clearInterval(timer)
+  }, [frame.data.batches])
+
+  useEffect(() => {
     const hasTimedSuspension = frame.data.partners.some((partner) => partner.availability === 'Suspended' && partner.suspendedUntil)
     if (!hasTimedSuspension) return
     // Reconcile immediately after a reload, then keep checking while a timed
@@ -317,7 +324,10 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
           note: item.note,
           dropOtp: item.dropOtp,
           batchId: item.batchId,
+          batchSize: item.batchSize,
           batchSequence: item.batchSequence,
+          pickupPincode: item.pickupPincode ?? undefined,
+          dropPincode: item.dropPincode ?? undefined,
           customerUid: item.customerUid,
           requestedAt: item.requestedAt,
           acceptedAt: item.acceptedAt,
@@ -462,6 +472,64 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
           note: intent.note,
           at: intent.at,
         })
+      } else if (intent.kind === 'delivery-batch-assignment') {
+        await writeDeliveryBatchAssignment({
+          config,
+          token: readPartnerAppToken(),
+          batchId: intent.batchId,
+          batchSize: intent.batchSize,
+          children: intent.children.map((child) => ({
+            ...child,
+            config,
+            token: readPartnerAppToken(),
+          })),
+        })
+      } else if (intent.kind === 'delivery-batch-unassign') {
+        await writeDeliveryBatchUnassign({
+          config,
+          token: readPartnerAppToken(),
+          batchId: intent.batchId,
+          reason: intent.reason,
+          at: intent.at,
+          children: intent.children,
+        })
+      } else if (intent.kind === 'delivery-batch-cancel') {
+        await writeDeliveryBatchCancellation({
+          config,
+          token: readPartnerAppToken(),
+          batchId: intent.batchId,
+          reason: intent.reason,
+          at: intent.at,
+          children: intent.children,
+        })
+      } else if (intent.kind === 'partner-details') {
+        await writePartnerProfile({
+          config,
+          token: readPartnerAppToken(),
+          partnerAppUid: intent.partnerAppUid,
+          adminPartnerId: intent.adminPartnerId,
+          fullName: intent.fullName,
+          phone: intent.phone,
+          email: intent.email,
+          addressLine: intent.addressLine,
+          city: intent.city,
+          pincode: intent.pincode,
+          vehicleType: intent.vehicleType,
+          serviceAreas: intent.serviceAreas,
+          upiId: intent.upiId,
+          at: intent.at,
+        })
+        await writePartnerVehicle({
+          config,
+          token: readPartnerAppToken(),
+          partnerAppUid: intent.partnerAppUid,
+          vehicleType: intent.vehicleType,
+          model: intent.vehicleModel,
+          colour: intent.vehicleColour,
+          registrationNumber: intent.vehicleRegistrationNumber,
+          licenceNumber: intent.vehicleLicenceNumber,
+          at: intent.at,
+        })
       } else {
         await writePartnerAccountStatus({
           config,
@@ -482,17 +550,25 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         type: 'partnerApp.write-result',
         targetType: intent.targetType,
         targetId: intent.targetId,
-        recordId: intent.partnerAppUid,
+        recordId: 'partnerAppUid' in intent ? intent.partnerAppUid : '',
         ok: true,
         message: intent.kind === 'delivery-assignment'
           ? 'Offer published to the partner app.'
-          : intent.kind === 'delivery-details'
-            ? 'Delivery details published to the partner app.'
-            : intent.kind === 'delivery-cancel'
-              ? 'Cancellation published to the partner app.'
-              : intent.kind === 'delivery-unassign'
-                ? 'Unassigned offer withdrawn from the partner app.'
-                : `${intent.targetType === 'Application' ? intent.decision.toLowerCase() : intent.active ? 'reinstated' : 'suspended'} in delivery_app.`,
+          : intent.kind === 'delivery-batch-assignment'
+            ? 'Batch published atomically to the partner app.'
+            : intent.kind === 'delivery-details'
+              ? 'Delivery details published to the partner app.'
+              : intent.kind === 'delivery-cancel'
+                ? 'Cancellation published to the partner app.'
+                : intent.kind === 'delivery-batch-cancel'
+                  ? 'Batch cancellation published to the partner app.'
+                  : intent.kind === 'delivery-unassign'
+                    ? 'Unassigned offer withdrawn from the partner app.'
+                    : intent.kind === 'delivery-batch-unassign'
+                      ? 'Batch offers withdrawn from the partner app.'
+                      : intent.kind === 'partner-details'
+                        ? 'Partner details published to the partner app.'
+                        : `${intent.targetType === 'Application' ? intent.decision.toLowerCase() : intent.active ? 'reinstated' : 'suspended'} in delivery_app.`,
         at: new Date().toISOString(),
         applicationStatus,
         accountStatus,
@@ -504,7 +580,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         type: 'partnerApp.write-result',
         targetType: intent.targetType,
         targetId: intent.targetId,
-        recordId: intent.partnerAppUid,
+        recordId: 'partnerAppUid' in intent ? intent.partnerAppUid : '',
         ok: false,
         message: error instanceof Error ? error.message : 'delivery_app update failed.',
         at: new Date().toISOString(),
@@ -517,6 +593,13 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
   const enqueueWrite = useCallback((intent: PartnerAppWriteIntent) => {
     // A newer decision for the same record supersedes an older failed write.
     failedWrites.current.delete(`${intent.kind}:${intent.targetId}`)
+    if (intent.targetType === 'Batch') {
+      // A batch assignment, cancellation or release supersedes every earlier
+      // failed batch intent for the same batch.
+      for (const key of [...failedWrites.current.keys()]) {
+        if (key.endsWith(`:${intent.targetId}`)) failedWrites.current.delete(key)
+      }
+    }
     persistFailedWrites()
     writeQueue.current = writeQueue.current.then(() => performWrite(intent))
   }, [performWrite, persistFailedWrites])

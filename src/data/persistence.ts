@@ -2,7 +2,7 @@ import { applyFirebaseConnectionDefaults } from '../config/firebase.ts'
 import { createDefaultAdmin, createDemoAdminDirectory, normalizeAdminAccess, normalizeAdminEmail } from '../domain/admin.ts'
 import type { AdminAccount, AdminSection, OperationsState, Permission } from '../domain/model'
 import { createEmptyState, DEMO_PARTNER_PHONES } from '../domain/seed.ts'
-import { DEFAULT_BATCH_CAPACITY } from '../domain/batches.ts'
+import { DEFAULT_BATCH_CAPACITY, MAX_BATCH_ORDERS } from '../domain/batches.ts'
 
 const STORAGE_KEY = 'picdrop-hopngo-operations-v4'
 
@@ -105,7 +105,7 @@ function normalizeSavedState(parsed: OperationsState): OperationsState {
       suspendedUntil: typeof partner.suspendedUntil === 'string' ? partner.suspendedUntil : null,
       suspensionDays: typeof partner.suspensionDays === 'number' ? partner.suspensionDays : null,
       maxActiveOrders: typeof partner.maxActiveOrders === 'number' && partner.maxActiveOrders >= 1
-        ? Math.min(10, Math.floor(partner.maxActiveOrders))
+        ? Math.min(MAX_BATCH_ORDERS, Math.floor(partner.maxActiveOrders))
         : DEFAULT_BATCH_CAPACITY,
       partnerAppUid: linkedRecordId(partner.partnerAppUid),
     })),
@@ -133,7 +133,14 @@ function normalizeSavedState(parsed: OperationsState): OperationsState {
             : [],
         }))
       : [],
-    batches: Array.isArray(parsed.batches) ? parsed.batches : [],
+    batches: Array.isArray(parsed.batches)
+      ? parsed.batches.map((batch) => ({
+          ...batch,
+          groupingRule: batch.groupingRule ?? 'Not confirmed',
+          routeConfirmed: batch.routeConfirmed === true,
+          offerExpiresAt: typeof batch.offerExpiresAt === 'string' ? batch.offerExpiresAt : null,
+        }))
+      : [],
   }
 }
 

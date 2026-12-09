@@ -69,7 +69,10 @@ export interface LiveDelivery {
   dropOtp: string | null
   /** Batch membership written by the Admin App; ignored by the Partner App. */
   batchId: string | null
+  batchSize: number | null
   batchSequence: number | null
+  pickupPincode: string | null
+  dropPincode: string | null
   requestedAt: string | null
   acceptedAt: string | null
   completedAt: string | null
@@ -151,6 +154,7 @@ function normalizeLiveDelivery(document: unknown): LiveDelivery | null {
     && !partnerUid
     && adminStatus === 'Pending'
   const proofRecord = isRecord(fields.proof) ? fields.proof : null
+  const batchSize = asNumber(fields.batchSize)
   const batchSequence = asNumber(fields.batchSequence)
   const proof: LiveDeliveryProof | null =
     proofRecord && asText(proofRecord.verifiedAt)
@@ -198,7 +202,10 @@ function normalizeLiveDelivery(document: unknown): LiveDelivery | null {
     note: asText(fields.note) || null,
     dropOtp: asText(fields.dropOtp) || null,
     batchId: asText(fields.batchId) || null,
+    batchSize: batchSize >= 2 && batchSize <= 3 ? Math.round(batchSize) : null,
     batchSequence: batchSequence > 0 ? Math.round(batchSequence) : null,
+    pickupPincode: asText(fields.pickupPincode) || null,
+    dropPincode: asText(fields.dropPincode) || null,
     requestedAt: asText(fields.requestedAt) || null,
     acceptedAt: asText(fields.acceptedAt) || null,
     completedAt: asText(fields.completedAt) || null,
@@ -224,6 +231,28 @@ export function normalizeLiveDeliveries(payload: unknown): LiveDelivery[] {
     .map(normalizeLiveDelivery)
     .filter((delivery): delivery is LiveDelivery => Boolean(delivery))
     .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+}
+
+export interface LiveDeliveryBatchGroup {
+  batchId: string
+  batchSize: number
+  children: LiveDelivery[]
+}
+
+/** Groups child deliveries by their shared batchId for batch-aware reconciliation. */
+export function groupLiveDeliveriesByBatch(deliveries: LiveDelivery[]): LiveDeliveryBatchGroup[] {
+  const groups = new Map<string, LiveDelivery[]>()
+  for (const delivery of deliveries) {
+    if (!delivery.batchId) continue
+    const children = groups.get(delivery.batchId) ?? []
+    children.push(delivery)
+    groups.set(delivery.batchId, children)
+  }
+  return [...groups.entries()].map(([batchId, children]) => ({
+    batchId,
+    batchSize: children[0]?.batchSize ?? children.length,
+    children: children.sort((left, right) => (left.batchSequence ?? 0) - (right.batchSequence ?? 0)),
+  }))
 }
 
 // A short shared cache keeps page navigation and the provider's terminal-state

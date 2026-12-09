@@ -68,7 +68,7 @@ export function BatchesPage({ data, open }: { data: OperationsState; open: (path
             <td><button className="record-id" onClick={() => open(`/admin/batches/${batch.id}`)}>{batch.id}</button><small className="cell-subtext">{batch.createdBy}</small></td>
             <td><strong>{orders.length}</strong><small className="cell-subtext">{orders.filter((order) => order.status === 'Completed').length} delivered · {orders.filter((order) => order.status === 'Cancelled').length} cancelled</small></td>
             <td>{partner ? <span className="partner-cell"><span className="mini-avatar">{partner.name.split(' ').map((part) => part[0]).join('').replace('.', '')}</span><span><b>{partner.name}</b><small>{partner.id}</small></span></span> : <span className="unassigned-cell">Unassigned</span>}</td>
-            <td><span className="route-cell">{first?.pickup ?? '—'}<Icon name="arrow" size={13} />{last?.drop ?? '—'}</span><small className="cell-subtext">{batch.route ? `${batch.route.totalDistanceKm} km · ${batch.route.totalDurationMinutes} min` : 'Route not calculated'}</small></td>
+            <td><span className="route-cell">{first?.pickup ?? '—'}<Icon name="arrow" size={13} />{last?.drop ?? '—'}</span><small className="cell-subtext">{batch.groupingRule} · {first?.pickupPincode || '—'} → {first?.dropPincode || '—'}</small></td>
             <td>{formatDate(batch.createdAt, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td>
             <td><StatusBadge status={batchStatus} /></td>
             <td><button className="row-open-button" onClick={() => open(`/admin/batches/${batch.id}`)} aria-label={`Open ${batch.id}`}><Icon name="arrow" size={15} /></button></td>

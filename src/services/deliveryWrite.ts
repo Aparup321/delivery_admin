@@ -108,11 +108,66 @@ export interface DeliveryAssignmentWrite {
   dropOtp: string | null
   /** Batch membership written by the console; the Partner App ignores it. */
   batchId?: string | null
+  batchSize?: number | null
   batchSequence?: number | null
   /** Absolute offer deadline for the partner's response window. */
   expiresAt: string
   requestedAt: string
   at: string
+}
+
+function deliveryAssignmentFields(write: DeliveryAssignmentWrite) {
+  return {
+    deliveryId: write.deliveryId,
+    displayId: `#${write.deliveryId}`,
+    partnerUid: write.partnerAppUid,
+    partnerName: write.partnerName,
+    vehicleType: write.partnerVehicle,
+    source: 'live',
+    category: write.category,
+    status: 'assigned',
+    adminStatus: 'Pending',
+    pickup: {
+      name: write.pickupName,
+      address: write.pickupAddress,
+      latitude: write.pickupLatitude,
+      longitude: write.pickupLongitude,
+    },
+    destination: {
+      name: write.dropName,
+      address: write.dropAddress,
+      latitude: write.dropLatitude,
+      longitude: write.dropLongitude,
+    },
+    distanceKm: write.distanceKm,
+    etaMinutes: write.etaMinutes,
+    earnings: write.earnings,
+    itemCount: write.itemCount,
+    paymentMode: write.paymentMode,
+    customerName: write.customerName,
+    customerPhone: write.customerPhone,
+    ...(write.customerUid ? { customerUid: write.customerUid } : {}),
+    customerPhoneMasked: write.customerPhone
+      ? `+91 ••••• ${write.customerPhone.replace(/\D/g, '').slice(-4)}`
+      : null,
+    orderValue: write.orderValue,
+    collectAmount: write.collectAmount,
+    note: write.note,
+    dropOtp: write.dropOtp,
+    ...(write.batchId ? { batchId: write.batchId } : {}),
+    ...(write.batchSize ? { batchSize: write.batchSize } : {}),
+    ...(write.batchSequence ? { batchSequence: write.batchSequence } : {}),
+    expiresAt: write.expiresAt,
+    requestedAt: write.requestedAt,
+    acceptedAt: null,
+    completedAt: null,
+    cancellationReason: null,
+    proof: null,
+    events: [],
+    currentLocation: null,
+    createdAt: write.at,
+    updatedAt: write.at,
+  }
 }
 
 /**
@@ -125,58 +180,176 @@ export async function writeDeliveryAssignment(write: DeliveryAssignmentWrite): P
     write.config,
     write.token,
     write.deliveryId,
-    {
-      deliveryId: write.deliveryId,
-      displayId: `#${write.deliveryId}`,
-      partnerUid: write.partnerAppUid,
-      partnerName: write.partnerName,
-      vehicleType: write.partnerVehicle,
-      source: 'live',
-      category: write.category,
-      status: 'assigned',
-      adminStatus: 'Pending',
-      pickup: {
-        name: write.pickupName,
-        address: write.pickupAddress,
-        latitude: write.pickupLatitude,
-        longitude: write.pickupLongitude,
-      },
-      destination: {
-        name: write.dropName,
-        address: write.dropAddress,
-        latitude: write.dropLatitude,
-        longitude: write.dropLongitude,
-      },
-      distanceKm: write.distanceKm,
-      etaMinutes: write.etaMinutes,
-      earnings: write.earnings,
-      itemCount: write.itemCount,
-      paymentMode: write.paymentMode,
-      customerName: write.customerName,
-      customerPhone: write.customerPhone,
-      ...(write.customerUid ? { customerUid: write.customerUid } : {}),
-      customerPhoneMasked: write.customerPhone
-        ? `+91 ••••• ${write.customerPhone.replace(/\D/g, '').slice(-4)}`
-        : null,
-      orderValue: write.orderValue,
-      collectAmount: write.collectAmount,
-      note: write.note,
-      dropOtp: write.dropOtp,
-      ...(write.batchId ? { batchId: write.batchId } : {}),
-      ...(write.batchSequence ? { batchSequence: write.batchSequence } : {}),
-      expiresAt: write.expiresAt,
-      requestedAt: write.requestedAt,
-      acceptedAt: null,
-      completedAt: null,
-      cancellationReason: null,
-      proof: null,
-      events: [],
-      currentLocation: null,
-      createdAt: write.at,
-      updatedAt: write.at,
-    },
+    deliveryAssignmentFields(write),
     null,
   )
+}
+
+export interface DeliveryBatchAssignmentWrite {
+  config: PartnerAppConfig
+  token: string
+  batchId: string
+  batchSize: number
+  children: DeliveryAssignmentWrite[]
+}
+
+interface DeliveryCommitWrite {
+  deliveryId: string
+  fields: Record<string, unknown>
+  fieldPaths?: string[]
+  requireExisting?: boolean
+}
+
+export function buildDeliveryBatchAssignmentCommitWrites(write: DeliveryBatchAssignmentWrite): DeliveryCommitWrite[] {
+  if (write.batchSize < 2 || write.batchSize > 3) {
+    throw new PartnerAppRequestError('A batch must contain two or three child deliveries.', firestoreDocumentsUrl(write.config))
+  }
+  if (write.children.length !== write.batchSize) {
+    throw new PartnerAppRequestError('The batch child count does not match batchSize.', firestoreDocumentsUrl(write.config))
+  }
+  const partnerUid = write.children[0]?.partnerAppUid
+  if (!partnerUid || write.children.some((child) => child.partnerAppUid !== partnerUid)) {
+    throw new PartnerAppRequestError('Every child in a batch must use the same partnerUid.', firestoreDocumentsUrl(write.config))
+  }
+  return write.children.map((child, index) => ({
+    deliveryId: child.deliveryId,
+    fields: deliveryAssignmentFields({
+      ...child,
+      config: write.config,
+      token: write.token,
+      batchId: write.batchId,
+      batchSize: write.batchSize,
+      batchSequence: index + 1,
+    }),
+  }))
+}
+
+function firestoreDocumentsUrl(config: PartnerAppConfig) {
+  const projectId = config.projectId.trim()
+  if (!projectId) throw new Error('Enter the Firebase project ID for the partner app.')
+  const databaseId = config.databaseId.trim() || '(default)'
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`
+}
+
+function firestoreDocumentNameBase(config: PartnerAppConfig) {
+  const projectId = config.projectId.trim()
+  const databaseId = config.databaseId.trim() || '(default)'
+  return `projects/${projectId}/databases/${databaseId}/documents`
+}
+
+/**
+ * Commits every child delivery in one Firestore REST `:commit` call. Firestore
+ * applies the write list atomically, so a batch can never be partially visible
+ * to the partner app.
+ */
+async function commitDeliveryWrites(
+  config: PartnerAppConfig,
+  token: string,
+  writes: DeliveryCommitWrite[],
+) {
+  if (config.mode !== 'firestore') throw new Error('Batch publishing requires a Firestore connection.')
+  if (!writes.length) throw new Error('There are no child deliveries to publish.')
+  const documentsUrl = firestoreDocumentsUrl(config)
+  const documentNameBase = firestoreDocumentNameBase(config)
+  const url = new URL(`${documentsUrl}:commit`)
+  if (config.apiKey.trim()) url.searchParams.set('key', config.apiKey.trim())
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  }
+  const accessToken = await resolvePartnerAppToken(token, config.apiKey)
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+  const body = {
+    writes: writes.map((write) => ({
+      update: {
+        name: `${documentNameBase}/deliveries/${write.deliveryId}`,
+        fields: Object.fromEntries(Object.entries(write.fields).map(([key, value]) => [key, encodeValue(value)])),
+      },
+      ...(write.fieldPaths?.length ? { updateMask: { fieldPaths: write.fieldPaths } } : {}),
+      ...(write.requireExisting ? { currentDocument: { exists: true } } : {}),
+    })),
+  }
+  let response: Response
+  try {
+    response = await fetchWithTimeout(url.toString(), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    }, 'Batch delivery publish timed out after 20 seconds.')
+  } catch (error) {
+    throw new PartnerAppRequestError(
+      `Could not reach delivery_app's deliveries collection.${error instanceof Error ? ` (${error.message})` : ''}`,
+      url.toString(),
+    )
+  }
+  if (!response.ok) {
+    let detail = ''
+    try {
+      const payload: unknown = await response.json()
+      if (isRecord(payload)) {
+        if (isRecord(payload.error) && typeof payload.error.message === 'string') detail = payload.error.message
+        else if (typeof payload.message === 'string') detail = payload.message
+      }
+    } catch {
+      // The error response had no JSON body.
+    }
+    const authHint = response.status === 401 || response.status === 403
+      ? ' Sign in a Firebase administrator in Settings → Partner app, or verify that firestore.rules allows the admin UID to write deliveries.'
+      : ''
+    throw new PartnerAppRequestError(
+      `Batch delivery publish failed (HTTP ${response.status})${detail ? `: ${detail}` : '.'}${authHint}`,
+      url.toString(),
+    )
+  }
+}
+
+/** Publishes every child of a batch in one atomic commit. */
+export async function writeDeliveryBatchAssignment(write: DeliveryBatchAssignmentWrite): Promise<void> {
+  await commitDeliveryWrites(write.config, write.token, buildDeliveryBatchAssignmentCommitWrites(write))
+}
+
+export interface DeliveryBatchReleaseWrite {
+  config: PartnerAppConfig
+  token: string
+  batchId: string
+  reason: string
+  at: string
+  children: Array<{ deliveryId: string }>
+}
+
+/** Withdraws every child offer atomically while leaving the deliveries assignable. */
+export async function writeDeliveryBatchUnassign(write: DeliveryBatchReleaseWrite): Promise<void> {
+  const fieldPaths = ['partnerUid', 'status', 'adminStatus', 'cancellationReason', 'completedAt', 'updatedAt']
+  await commitDeliveryWrites(write.config, write.token, write.children.map((child) => ({
+    deliveryId: child.deliveryId,
+    fields: {
+      partnerUid: '',
+      status: 'cancelled',
+      adminStatus: 'Pending',
+      cancellationReason: write.reason,
+      completedAt: null,
+      updatedAt: write.at,
+    },
+    fieldPaths,
+    requireExisting: true,
+  })))
+}
+
+/** Cancels every child delivery in one atomic commit. */
+export async function writeDeliveryBatchCancellation(write: DeliveryBatchReleaseWrite): Promise<void> {
+  const fieldPaths = ['status', 'adminStatus', 'cancellationReason', 'completedAt', 'updatedAt']
+  await commitDeliveryWrites(write.config, write.token, write.children.map((child) => ({
+    deliveryId: child.deliveryId,
+    fields: {
+      status: 'cancelled',
+      adminStatus: 'Cancelled',
+      cancellationReason: write.reason,
+      completedAt: write.at,
+      updatedAt: write.at,
+    },
+    fieldPaths,
+    requireExisting: true,
+  })))
 }
 
 export interface DeliveryDetailsWrite {

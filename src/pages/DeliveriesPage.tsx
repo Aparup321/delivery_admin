@@ -10,6 +10,7 @@ import { hasFirebaseAdminSession } from '../services/firebaseAuth'
 import { useLiveDeliveries } from '../hooks/useLiveDeliveries'
 import { MapPreview } from '../components/MapPreview'
 import { hasServiceAreaCoordinate, serviceAreaCoordinate } from '../domain/serviceAreas'
+import { normalizePincode } from '../domain/batches'
 import { localDateKey } from '../utils/date'
 
 const statusFilters = ['All', 'Pending', 'Unassigned', 'Assigned', 'In Transit', 'Delayed', 'Completed', 'Cancelled']
@@ -76,6 +77,8 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
     : null
   const [pickup, setPickup] = useState(delivery?.pickup ?? '')
   const [drop, setDrop] = useState(delivery?.drop ?? '')
+  const [pickupPincode, setPickupPincode] = useState(delivery?.pickupPincode ?? '')
+  const [dropPincode, setDropPincode] = useState(delivery?.dropPincode ?? '')
   const [locationMode, setLocationMode] = useState<'pickup' | 'drop'>('pickup')
   const [pickupLocation, setPickupLocation] = useState<DeliveryLocation | null>(initialPickupLocation)
   const [dropLocation, setDropLocation] = useState<DeliveryLocation | null>(initialDropLocation)
@@ -311,6 +314,12 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
     if (customerPhone.trim() && !/^[6-9]\d{9}$/.test(phone)) {
       next.customerPhone = 'Enter a valid 10-digit Indian mobile number starting with 6–9.'
     }
+    if (pickupPincode.trim() && !normalizePincode(pickupPincode)) {
+      next.pickupPincode = 'Enter a valid 6-digit pickup pincode.'
+    }
+    if (dropPincode.trim() && !normalizePincode(dropPincode)) {
+      next.dropPincode = 'Enter a valid 6-digit drop pincode.'
+    }
 
     const amount = parseAmount(orderValue)
     if (paymentMode !== 'Prepaid') {
@@ -367,6 +376,8 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
       earnings: parseAmount(earnings),
       customerName: customerName.trim() || undefined,
       customerPhone: phoneDigits(customerPhone) || undefined,
+      pickupPincode: normalizePincode(pickupPincode) || null,
+      dropPincode: normalizePincode(dropPincode) || null,
       orderValue: amount,
       collectAmount: paymentMode === 'Cash on delivery' ? amount : null,
     }
@@ -484,6 +495,8 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
           </section>
           <small className="field-help">{pickupLocation ? `Pickup: ${pickupLocation.latitude.toFixed(5)}, ${pickupLocation.longitude.toFixed(5)}` : 'Pickup location not selected.'} · {dropLocation ? `Drop: ${dropLocation.latitude.toFixed(5)}, ${dropLocation.longitude.toFixed(5)}` : 'Drop location not selected.'}</small>
         </div>
+        <label className={`field-label ${errors.pickupPincode ? 'has-error' : ''}`}>Pickup pincode<input inputMode="numeric" maxLength={6} data-delivery-field="pickupPincode" aria-invalid={Boolean(errors.pickupPincode)} value={pickupPincode} onChange={(event) => setPickupPincode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6-digit pincode" /><FieldError message={errors.pickupPincode} /></label>
+        <label className={`field-label ${errors.dropPincode ? 'has-error' : ''}`}>Drop pincode<input inputMode="numeric" maxLength={6} data-delivery-field="dropPincode" aria-invalid={Boolean(errors.dropPincode)} value={dropPincode} onChange={(event) => setDropPincode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6-digit pincode" /><FieldError message={errors.dropPincode} /></label>
         <label className="field-label">Category<select value={category} onChange={(event) => setCategory(event.target.value as Delivery['category'])}><option>Grocery</option><option>Restaurant</option></select></label>
         <label className="field-label">Package size<select value={packageSize} onChange={(event) => setPackageSize(event.target.value as PackageSize)}><option>Small</option><option>Medium</option><option>Large</option><option>Extra large</option></select></label>
         <label className={`field-label ${errors.weight ? 'has-error' : ''}`}>Estimated weight (kg)<input type="number" min="0.1" max="100" step="0.1" data-delivery-field="weight" aria-invalid={Boolean(errors.weight)} value={weight} onChange={(event) => setWeight(event.target.value)} required /><FieldError message={errors.weight} /></label>

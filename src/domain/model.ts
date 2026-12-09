@@ -51,9 +51,12 @@ export type AuditEventType =
   | 'Batch reassigned'
   | 'Batch order dispatched'
   | 'Batch progress updated'
+  | 'Batch offer expired'
+  | 'Batch offer rejected'
   | 'Batch cancelled'
   | 'Batch completed'
   | 'Partner created'
+  | 'Partner details updated'
   | 'Partner restricted'
   | 'Partner suspended'
   | 'Partner suspension expired'
@@ -113,8 +116,13 @@ export interface Delivery {
   cancellationReason?: string | null
   /** Batch this order belongs to; each order keeps its own lifecycle. */
   batchId?: string | null
+  /** Number of child orders published together in this batch. */
+  batchSize?: number | null
   /** Position of this order in the batch's planned sequence. */
   batchSequence?: number | null
+  /** Structured pincodes used by the Admin grouping rules. */
+  pickupPincode?: string | null
+  dropPincode?: string | null
   milestones: DeliveryMilestone[]
   /** Job type shown in the partner app; defaults to Grocery when absent. */
   category?: 'Grocery' | 'Restaurant'
@@ -150,6 +158,8 @@ export interface BatchStop {
   completedAt: string | null
 }
 
+export type BatchGroupingRule = 'Same pickup pincode' | 'Same drop pincode' | 'Operator route confirmation' | 'Not confirmed'
+
 export interface BatchRoutePlan {
   stops: BatchStop[]
   totalDistanceKm: number
@@ -157,7 +167,7 @@ export interface BatchRoutePlan {
   pickupSpreadKm: number
   dropSpreadKm: number
   detourPercent: number
-  provider: 'OSRM' | 'Haversine fallback'
+  provider: 'Manual order'
   calculatedAt: string
   warnings: string[]
 }
@@ -196,8 +206,12 @@ export interface DeliveryBatch {
   completedAt: string | null
   cancelledAt: string | null
   cancellationReason: string | null
-  /** Order currently dispatched to the partner in sequential dispatch mode. */
-  currentOrderId: string | null
+  /** Why these child orders were allowed to be grouped. */
+  groupingRule: BatchGroupingRule
+  /** Operator explicitly confirmed the map route when pincodes did not match. */
+  routeConfirmed: boolean
+  /** Absolute offer deadline for the whole group. */
+  offerExpiresAt: string | null
   route: BatchRoutePlan | null
   events: BatchEvent[]
   updatedAt: string
@@ -327,6 +341,26 @@ export interface Partner {
   source?: 'admin' | 'delivery_app'
 }
 
+/** Administrator-editable profile fields mirrored to delivery_app when the partner is linked. */
+export interface PartnerDetailsUpdate {
+  name: string
+  /** Full phone number; omitted for an unlinked directory record when it should stay masked. */
+  phone?: string
+  email?: string
+  vehicle: Partner['vehicle']
+  /** Last four registration digits for a local directory record. */
+  registrationLast4?: string
+  serviceAreas: string[]
+  addressLine?: string
+  city?: string
+  pincode?: string
+  vehicleModel?: string
+  vehicleColour?: string
+  vehicleRegistrationNumber?: string
+  vehicleLicenceNumber?: string
+  upiId?: string | null
+}
+
 export interface PartnerDocumentReview {
   status: 'Verified' | 'Rejected'
   expiresAt: string | null
@@ -375,7 +409,10 @@ export interface LiveOrderSnapshot {
   note: string | null
   dropOtp: string | null
   batchId?: string | null
+  batchSize?: number | null
   batchSequence?: number | null
+  pickupPincode?: string | null
+  dropPincode?: string | null
   requestedAt: string | null
   acceptedAt: string | null
   completedAt: string | null

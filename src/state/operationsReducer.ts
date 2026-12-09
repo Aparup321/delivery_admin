@@ -1,7 +1,7 @@
 import { adminUserFromAccount, normalizeAdminAccess, normalizeAdminEmail, userCan, userCanReadNotification } from '../domain/admin.ts'
-import { buildBatchRoute, batchStatusFor, DEFAULT_BATCH_CAPACITY, getBatchOrderEligibility, getPartnerBatchEligibility, MAX_BATCH_ORDERS, nextBatchOrder } from '../domain/batches.ts'
+import { batchStatusFor, buildManualBatchRoute, DEFAULT_BATCH_CAPACITY, getBatchGrouping, getBatchOrderEligibility, getPartnerBatchEligibility, MAX_BATCH_ORDERS, MIN_BATCH_ORDERS } from '../domain/batches.ts'
 import { createDropOtp } from '../domain/estimates.ts'
-import { DELIVERY_MILESTONES, type AdminAccount, type AdminRole, type AdminSection, type Assignment, type AuditEventType, type AuditLogEntry, type BatchEvent, type BatchRoutePlan, type Delivery, type DeliveryBatch, type DeliveryMilestoneName, type DeliveryStatus, type DocumentStatus, type LiveOrderSnapshot, type NotificationCategory, type OperationsState, type Partner, type PartnerAppConfig, type PartnerAppDocument, type PartnerAppRecord, type PartnerAppTicket, type PartnerApplication, type PartnerDocumentReview, type PartnerPresence, type Permission } from '../domain/model.ts'
+import { DELIVERY_MILESTONES, type AdminAccount, type AdminRole, type AdminSection, type Assignment, type AuditEventType, type AuditLogEntry, type BatchEvent, type BatchRoutePlan, type Delivery, type DeliveryBatch, type DeliveryMilestoneName, type DeliveryStatus, type DocumentStatus, type LiveOrderSnapshot, type NotificationCategory, type OperationsState, type Partner, type PartnerAppConfig, type PartnerAppDocument, type PartnerAppRecord, type PartnerAppTicket, type PartnerApplication, type PartnerDetailsUpdate, type PartnerDocumentReview, type PartnerPresence, type Permission } from '../domain/model.ts'
 import { createDemoState } from '../domain/seed.ts'
 import { getPartnerEligibility, getActiveAssignment, hasPartnerAccepted, isLivePartnerApproved, nextPartnerId, liveServiceAreas, livePresenceState } from '../domain/operations.ts'
 import { DEFAULT_SUSPENSION_DAYS, formatSuspensionEnd, isValidSuspensionDays, suspensionDaysLabel, suspensionEnd } from '../domain/suspension.ts'
@@ -13,8 +13,8 @@ export interface AppFrame {
 }
 
 export type OperationAction =
-  | { type: 'delivery.create'; pickup: string; drop: string; pickupLocation?: Delivery['pickupLocation']; dropLocation?: Delivery['dropLocation']; packageSize: Delivery['packageSize']; weight: number; vehicle: Delivery['vehicleRequirement']; scheduledStart: string; scheduledEnd: string; instructions: string; category?: Delivery['category']; itemCount?: number; paymentMode?: Delivery['paymentMode']; earnings?: number | null; customerName?: string; customerPhone?: string; customerUid?: string; orderValue?: number | null; collectAmount?: number | null }
-  | { type: 'delivery.update'; deliveryId: string; pickup: string; drop: string; pickupLocation?: Delivery['pickupLocation']; dropLocation?: Delivery['dropLocation']; packageSize: Delivery['packageSize']; weight: number; vehicle: Delivery['vehicleRequirement']; scheduledStart: string; scheduledEnd: string; instructions: string; category?: Delivery['category']; itemCount?: number; paymentMode?: Delivery['paymentMode']; earnings?: number | null; customerName?: string; customerPhone?: string; customerUid?: string; orderValue?: number | null; collectAmount?: number | null }
+  | { type: 'delivery.create'; pickup: string; drop: string; pickupPincode?: string | null; dropPincode?: string | null; pickupLocation?: Delivery['pickupLocation']; dropLocation?: Delivery['dropLocation']; packageSize: Delivery['packageSize']; weight: number; vehicle: Delivery['vehicleRequirement']; scheduledStart: string; scheduledEnd: string; instructions: string; category?: Delivery['category']; itemCount?: number; paymentMode?: Delivery['paymentMode']; earnings?: number | null; customerName?: string; customerPhone?: string; customerUid?: string; orderValue?: number | null; collectAmount?: number | null }
+  | { type: 'delivery.update'; deliveryId: string; pickup: string; drop: string; pickupPincode?: string | null; dropPincode?: string | null; pickupLocation?: Delivery['pickupLocation']; dropLocation?: Delivery['dropLocation']; packageSize: Delivery['packageSize']; weight: number; vehicle: Delivery['vehicleRequirement']; scheduledStart: string; scheduledEnd: string; instructions: string; category?: Delivery['category']; itemCount?: number; paymentMode?: Delivery['paymentMode']; earnings?: number | null; customerName?: string; customerPhone?: string; customerUid?: string; orderValue?: number | null; collectAmount?: number | null }
   | { type: 'delivery.assign'; deliveryId: string; partnerId: string }
   | { type: 'delivery.unassign'; deliveryId: string; reason: string }
   | { type: 'delivery.advance'; deliveryId: string }
@@ -23,12 +23,12 @@ export type OperationAction =
   | { type: 'delivery.cancel'; deliveryId: string; reason: string }
   | { type: 'delivery.sync-live'; at: string; deliveries: Array<{ id: string; status: 'delivered' | 'cancelled'; cancellationReason: string | null; completedAt: string | null }> }
   | { type: 'delivery.sync-live-orders'; at: string; orders: LiveOrderSnapshot[] }
-  | { type: 'batch.create'; batchId: string; orderIds: string[]; partnerId?: string | null; route?: BatchRoutePlan; reason?: string }
+  | { type: 'batch.create'; batchId: string; orderIds: string[]; partnerId?: string | null; routeConfirmed?: boolean; route?: BatchRoutePlan; reason?: string }
   | { type: 'batch.assign'; batchId: string; partnerId: string; reason?: string }
   | { type: 'batch.reassign'; batchId: string; partnerId: string; reason: string }
-  | { type: 'batch.dispatch-next'; batchId: string }
   | { type: 'batch.remove-order'; batchId: string; orderId: string; reason: string }
   | { type: 'batch.cancel'; batchId: string; reason: string }
+  | { type: 'batch.expire-due'; now: number }
   | { type: 'offer.create'; deliveryId: string; partnerId: string }
   | { type: 'offer.send'; offerId: string }
   | { type: 'offer.accept'; offerId: string }
@@ -55,7 +55,7 @@ export type OperationAction =
   | { type: 'partnerApp.link'; recordId: string; partnerId: string }
   | { type: 'partnerApp.unlink'; partnerId: string }
   | { type: 'partnerApp.review'; recordId: string; decision: 'Approved' | 'Rejected'; note: string }
-  | { type: 'partnerApp.write-result'; targetType: 'Application' | 'Partner' | 'Delivery'; targetId: string; recordId: string; ok: boolean; message: string; at: string; applicationStatus: string | null; accountStatus: string | null }
+  | { type: 'partnerApp.write-result'; targetType: 'Application' | 'Partner' | 'Delivery' | 'Batch'; targetId: string; recordId: string; ok: boolean; message: string; at: string; applicationStatus: string | null; accountStatus: string | null }
   | { type: 'notification.read'; notificationId: string }
   | { type: 'notification.read-all' }
   | { type: 'history.prune'; before: string; at: string }
@@ -107,7 +107,6 @@ const permissionByAction: Partial<Record<OperationAction['type'], Permission>> =
   'batch.create': 'delivery-management',
   'batch.assign': 'assignment',
   'batch.reassign': 'assignment',
-  'batch.dispatch-next': 'assignment',
   'batch.remove-order': 'delivery-management',
   'batch.cancel': 'delivery-management',
   'notification.read': 'read',
@@ -467,7 +466,10 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
         customerUid: order.customerUid?.trim() || undefined,
         partnerEarnings: order.earnings,
         batchId: order.batchId ?? null,
+        batchSize: order.batchSize ?? null,
         batchSequence: order.batchSequence ?? null,
+        pickupPincode: order.pickupPincode ?? null,
+        dropPincode: order.dropPincode ?? null,
         liveStatus: order.rejected ? 'rejected' : order.nativeStatus,
         publicationStatus: 'Published',
         publishError: null,
@@ -508,7 +510,7 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
       if (!shouldKeepDelay && delivery.status !== nextStatus) {
         delivery.status = nextStatus
         localChanged = true
-        if (!isNew) {
+        if (!isNew && !delivery.batchId) {
           audit(data, 'Delivery status changed', 'Delivery', delivery.id, previousStatus, nextStatus, 'Reconciled from delivery_app status.', at)
         }
       }
@@ -559,8 +561,20 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
         delivery.batchId = order.batchId
         localChanged = true
       }
+      if (order.batchSize !== undefined && delivery.batchSize !== order.batchSize) {
+        delivery.batchSize = order.batchSize
+        localChanged = true
+      }
       if (order.batchSequence !== undefined && delivery.batchSequence !== order.batchSequence) {
         delivery.batchSequence = order.batchSequence
+        localChanged = true
+      }
+      if (order.pickupPincode !== undefined && delivery.pickupPincode !== order.pickupPincode) {
+        delivery.pickupPincode = order.pickupPincode
+        localChanged = true
+      }
+      if (order.dropPincode !== undefined && delivery.dropPincode !== order.dropPincode) {
+        delivery.dropPincode = order.dropPincode
         localChanged = true
       }
     }
@@ -579,7 +593,7 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
         delivery.status = 'Unassigned'
         localChanged = true
       }
-      if (previousLiveStatus !== 'rejected') {
+      if (!delivery.batchId && previousLiveStatus !== 'rejected') {
         audit(data, 'Delivery status changed', 'Delivery', delivery.id, previousStatus ?? 'Assigned', 'Unassigned', 'Declined by the partner in delivery_app.', at)
         notify(data, 'Partner Rejected Offer', 'Partner declined the delivery', `${order.displayId} was declined${livePartner ? ` by ${livePartner.name}` : ''}. Reassign the order.`, `/admin/deliveries/${delivery.id}`, delivery.id, at)
       }
@@ -597,6 +611,7 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
         delivery.milestones = milestones.every((milestone) => milestone.completedAt) ? milestones : delivery.milestones.map((milestone) => ({ ...milestone, completedAt: milestone.completedAt ?? order.completedAt ?? at, completedBy: milestone.completedBy ?? 'Partner app' }))
         localChanged = true
       }
+      if (!delivery.batchId) notify(data, 'Delivery Completed', 'Delivery completed by the partner', `${delivery.id} was completed in the partner app.`, `/admin/deliveries/${delivery.id}`, delivery.id, at)
       advanceBatchAfterOrder(data, delivery, 'Completed', at)
     } else if (withdrawn) {
       // The document is a withdrawal tombstone, not a customer cancellation.
@@ -626,7 +641,7 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
         delivery.status = 'Cancelled'
         localChanged = true
       }
-      if (partnerCancelled && previousLiveStatus !== 'cancelled') {
+      if (partnerCancelled && previousLiveStatus !== 'cancelled' && !delivery.batchId) {
         notify(data, 'Unassigned Delivery', 'Partner cancelled delivery', `${order.displayId} was cancelled${livePartner ? ` by ${livePartner.name}` : ''}${order.cancellationReason ? `: ${order.cancellationReason}` : '.'} Reassign the delivery.`, `/admin/deliveries/${delivery.id}/assign`, delivery.id, at)
         audit(data, 'Delivery status changed', 'Delivery', delivery.id, previousStatus ?? 'Assigned', 'Cancelled · reassignable', order.cancellationReason || 'The partner cancelled the delivery in delivery_app.', at)
       }
@@ -895,7 +910,7 @@ function syncLiveDeliveries(
       if (assignment?.status === 'Active') {
         releaseAssignment(data, assignment.id, 'Delivery completed by the partner app', at, 'Completed')
       }
-      notify(data, 'Delivery Completed', 'Delivery completed by the partner', `${delivery.id} was completed in the partner app.`, `/admin/deliveries/${delivery.id}`, delivery.id, at)
+      if (!delivery.batchId) notify(data, 'Delivery Completed', 'Delivery completed by the partner', `${delivery.id} was completed in the partner app.`, `/admin/deliveries/${delivery.id}`, delivery.id, at)
     } else {
       delivery.status = 'Cancelled'
       delivery.statusBeforeDelay = null
@@ -910,16 +925,18 @@ function syncLiveDeliveries(
 
     advanceBatchAfterOrder(data, delivery, live.status === 'delivered' ? 'Completed' : 'Cancelled', at)
 
-    audit(
-      data,
-      'Delivery status changed',
-      'Delivery',
-      delivery.id,
-      previous,
-      delivery.status,
-      `Synced from the partner app live record.${live.cancellationReason ? ` Reason: ${live.cancellationReason}` : ''}`,
-      at,
-    )
+    if (!delivery.batchId) {
+      audit(
+        data,
+        'Delivery status changed',
+        'Delivery',
+        delivery.id,
+        previous,
+        delivery.status,
+        `Synced from the partner app live record.${live.cancellationReason ? ` Reason: ${live.cancellationReason}` : ''}`,
+        at,
+      )
+    }
     changed += 1
   }
 
@@ -1058,36 +1075,36 @@ function refreshBatchStatus(data: OperationsState, batch: DeliveryBatch, at: str
   batch.updatedAt = at
   if (next === 'Completed') {
     batch.completedAt = batch.completedAt ?? at
-    batch.currentOrderId = null
+    batch.offerExpiresAt = null
     addBatchEvent(data, batch, 'Batch completed', `All ${batch.orderIds.length} orders are complete.`, at)
     audit(data, 'Batch completed', 'Batch', batch.id, previous, next, 'All orders in the batch reached a terminal state.', at)
     notify(data, 'Delivery Completed', 'Batch completed', `${batch.id} completed all ${batch.orderIds.length} orders.`, `/admin/batches/${batch.id}`, batch.id, at)
+  } else if (next === 'Cancelled') {
+    batch.cancelledAt = batch.cancelledAt ?? at
+    batch.offerExpiresAt = null
+    addBatchEvent(data, batch, 'Progress updated', 'All orders in the batch are cancelled.', at)
+    audit(data, 'Batch progress updated', 'Batch', batch.id, previous, next, 'Derived from the individual order statuses.', at)
   } else {
     addBatchEvent(data, batch, 'Progress updated', `Batch status changed from ${previous} to ${next}.`, at)
     audit(data, 'Batch progress updated', 'Batch', batch.id, previous, next, 'Derived from the individual order statuses.', at)
   }
 }
 
-/** Sends one order to the batch partner using the existing assignment flow. */
-function dispatchBatchOrder(data: OperationsState, batch: DeliveryBatch, delivery: Delivery, at: string) {
-  if (!batch.partnerId) throw new Error('Assign a partner to the batch before dispatching an order.')
-  const partner = findPartner(data, batch.partnerId)
-  assignPartner(data, delivery.id, partner.id, at, `Batch ${batch.id} dispatch`, true)
-  delivery.batchId = batch.id
-  delivery.batchSequence = batch.orderIds.indexOf(delivery.id) + 1
-  delivery.liveStatus = 'assigned'
-  delivery.publicationStatus = partner.partnerAppUid ? 'Pending' : 'Not linked'
-  delivery.publishError = null
-  batch.currentOrderId = delivery.id
-  batch.status = 'Assigned'
-  batch.assignedAt ??= at
-  batch.assignedBy = data.user.name
-  batch.updatedAt = at
-  addBatchEvent(data, batch, 'Order dispatched', `${delivery.id} dispatched to ${partner.name}.`, at)
-  audit(data, 'Batch order dispatched', 'Batch', batch.id, 'Queued', delivery.id, `Dispatched to ${partner.name}.`, at)
-  return partner
+function releaseBatchAssignments(data: OperationsState, batch: DeliveryBatch, reason: string, at: string) {
+  for (const order of batchOrders(data, batch)) {
+    if (order.assignmentId) {
+      const assignment = data.assignments.find((item) => item.id === order.assignmentId)
+      if (assignment?.status === 'Active') releaseAssignment(data, assignment.id, reason, at)
+    }
+    order.assignmentId = null
+  }
 }
 
+/**
+ * Publishes the whole group. Every child receives the same partner, batch ID,
+ * batch size and a unique 1-based sequence. The provider turns this local state
+ * into one atomic Firestore commit.
+ */
 function assignBatch(
   data: OperationsState,
   batch: DeliveryBatch,
@@ -1100,30 +1117,82 @@ function assignBatch(
     throw new Error(`This batch is ${batch.status.toLowerCase()} and cannot be assigned.`)
   }
   const orders = batchOrders(data, batch)
-  if (!orders.length) throw new Error('This batch has no orders.')
+  if (orders.length < MIN_BATCH_ORDERS || orders.length > MAX_BATCH_ORDERS) {
+    throw new Error(`A batch must contain ${MIN_BATCH_ORDERS} to ${MAX_BATCH_ORDERS} orders.`)
+  }
+  if (orders.some((order) => order.status === 'Completed'
+    || order.status === 'Cancelled'
+    || order.status === 'In Transit'
+    || (order.liveStatus && !['assigned', 'rejected', 'cancelled'].includes(order.liveStatus)))) {
+    throw new Error('Reassignment is blocked after any child has been accepted, started, completed or cancelled.')
+  }
+  const grouping = getBatchGrouping(orders, batch.routeConfirmed)
+  if (!grouping.eligible) throw new Error(`Batch grouping is not valid: ${grouping.reasons.join('; ')}.`)
+  const previousPartnerId = batch.partnerId
+  // Release an old batch assignment before evaluating the new partner. The
+  // reducer works on a cloned state, so a rejected eligibility check leaves the
+  // real state untouched.
+  if (batch.status === 'Assigned' || previousPartnerId) {
+    releaseBatchAssignments(data, batch, `Batch reassigned: ${reason}`, at)
+  }
   const eligibility = getPartnerBatchEligibility(data, partner, orders, new Date(at).getTime())
   if (!eligibility.eligible) {
     throw new Error(`${partner.name} cannot take this batch: ${eligibility.reasons.join('; ')}.`)
   }
-  const current = batch.currentOrderId
-    ? data.deliveries.find((delivery) => delivery.id === batch.currentOrderId)
-    : nextBatchOrder(batch, data.deliveries) ?? orders.find((delivery) => delivery.status !== 'Completed' && delivery.status !== 'Cancelled')
-  if (!current) throw new Error('This batch has no order available for dispatch.')
-  const previousPartnerId = batch.partnerId
   batch.partnerId = partner.id
   batch.partnerAppUid = partner.partnerAppUid
   batch.capacity = eligibility.capacity
+  batch.status = 'Assigned'
+  batch.assignedAt = at
+  batch.assignedBy = data.user.name
   batch.acceptedAt = null
+  batch.completedAt = null
+  batch.cancelledAt = null
+  batch.cancellationReason = null
+  batch.offerExpiresAt = new Date(new Date(at).getTime() + data.settings.offerTimeoutMinutes * 60_000).toISOString()
   batch.updatedAt = at
+  orders.forEach((order, index) => {
+    const previousAssignments = data.assignments.filter((item) => item.deliveryId === order.id)
+    const assignment: Assignment = {
+      id: uid('ASN'),
+      deliveryId: order.id,
+      partnerId: partner.id,
+      assignedAt: at,
+      assignedBy: data.user.name,
+      status: 'Active',
+      releasedAt: null,
+      releaseReason: null,
+      attempt: previousAssignments.length + 1,
+      dropOtp: createDropOtp(),
+    }
+    data.assignments.unshift(assignment)
+    order.assignmentId = assignment.id
+    order.batchId = batch.id
+    order.batchSize = orders.length
+    order.batchSequence = index + 1
+    order.status = 'Assigned'
+    order.statusBeforeDelay = null
+    order.delayReason = null
+    order.cancelledByPartner = false
+    order.cancellationReason = null
+    order.liveStatus = 'assigned'
+    order.publicationStatus = partner.partnerAppUid ? 'Pending' : 'Not linked'
+    order.publishError = null
+    if (!order.milestones[0]?.completedAt) {
+      order.milestones[0] = { name: 'Accepted', completedAt: at, completedBy: partner.name }
+    }
+  })
+  partner.availability = 'On Delivery'
+  partner.needsOperationalReview = false
+  partnerHistory(data, partner.id, reassigning ? 'Batch reassigned' : 'Batch assigned', `${batch.id} · ${orders.length} orders assigned to ${partner.name}.`, batch.id, at)
   addBatchEvent(
     data,
     batch,
     reassigning ? 'Partner reassigned' : 'Partner assigned',
-    `${partner.name} assigned to ${batch.id}${previousPartnerId && previousPartnerId !== partner.id ? `, replacing ${previousPartnerId}` : ''}.`,
+    `${partner.name} assigned to ${batch.id} · ${orders.length} orders.`,
     at,
     reason,
   )
-  dispatchBatchOrder(data, batch, current, at)
   audit(
     data,
     reassigning ? 'Batch reassigned' : 'Batch assigned',
@@ -1138,7 +1207,7 @@ function assignBatch(
     data,
     'Delivery Assigned',
     reassigning ? 'Batch reassigned' : 'Batch assigned',
-    `${batch.id} · ${batch.orderIds.length} order${batch.orderIds.length === 1 ? '' : 's'} assigned to ${partner.name}.`,
+    `${batch.id} · ${orders.length} orders assigned to ${partner.name}. All children are published together.`,
     `/admin/batches/${batch.id}`,
     batch.id,
     at,
@@ -1146,86 +1215,129 @@ function assignBatch(
 }
 
 /**
- * Advances a batch when its currently dispatched order completes, fails, or is
- * cancelled. The next queued order is dispatched to the same partner; one
- * order's outcome never changes another order's own status.
+ * Releases the whole group for reassignment after a rejection, timeout or
+ * withdrawal. Child identities, assignments history and batch membership stay
+ * intact; only the active workload is removed.
+ */
+function releaseBatchForReassignment(
+  data: OperationsState,
+  batch: DeliveryBatch,
+  reason: string,
+  at: string,
+  title: string,
+  auditType: 'Batch progress updated' | 'Batch offer expired' | 'Batch offer rejected' = 'Batch progress updated',
+) {
+  const orders = batchOrders(data, batch)
+  if (batch.status === 'Pending assignment' && !batch.partnerId && orders.every((order) => !order.assignmentId)) return
+  releaseBatchAssignments(data, batch, reason, at)
+  for (const order of orders) {
+    if (order.status !== 'Completed' && order.status !== 'Cancelled') {
+      order.status = 'Unassigned'
+      order.statusBeforeDelay = null
+      order.delayReason = null
+      order.publicationStatus = 'Failed'
+      order.publishError = reason
+    }
+  }
+  batch.status = 'Pending assignment'
+  batch.partnerId = null
+  batch.partnerAppUid = null
+  batch.acceptedAt = null
+  batch.offerExpiresAt = null
+  batch.updatedAt = at
+  addBatchEvent(data, batch, 'Progress updated', reason, at)
+  audit(data, auditType, 'Batch', batch.id, 'Assigned', 'Pending assignment', reason, at)
+  notify(data, 'Unassigned Delivery', title, `${batch.id} is waiting for reassignment: ${reason}`, `/admin/batches/${batch.id}`, batch.id, at)
+}
+
+/** Cancels every non-terminal child in the group and frees the partner. */
+function cancelBatchGroup(data: OperationsState, batch: DeliveryBatch, reason: string, at: string) {
+  const orders = batchOrders(data, batch)
+  if (!orders.some((order) => order.status !== 'Completed' && order.status !== 'Cancelled')) return
+  const completed = orders.filter((order) => order.status === 'Completed').length
+  for (const order of orders) {
+    if (order.status === 'Completed' || order.status === 'Cancelled') continue
+    releaseBatchAssignments(data, { ...batch, orderIds: [order.id] }, reason, at)
+    order.assignmentId = null
+    order.status = 'Cancelled'
+    order.statusBeforeDelay = null
+    order.cancelledByPartner = false
+    order.cancellationReason = reason
+    order.liveStatus = 'cancelled'
+    order.publicationStatus = batch.partnerAppUid ? 'Pending' : 'Not linked'
+    order.publishError = null
+    for (const offer of activeOffers(data, order.id)) {
+      offer.status = 'Cancelled'
+      offer.respondedAt = at
+      offer.note = `Batch cancelled: ${reason}`
+      offer.stateHistory.push({ status: 'Cancelled', at })
+    }
+  }
+  batch.status = completed > 0 ? 'Partially completed' : 'Cancelled'
+  batch.cancelledAt = at
+  batch.cancellationReason = reason
+  batch.offerExpiresAt = null
+  batch.updatedAt = at
+  addBatchEvent(data, batch, 'Batch cancelled', `${orders.length - completed} open orders cancelled; ${completed} completed order${completed === 1 ? '' : 's'} preserved.`, at, reason)
+  audit(data, 'Batch cancelled', 'Batch', batch.id, `${orders.length} orders`, `${completed} completed · ${orders.length - completed} cancelled`, reason, at)
+  notify(data, 'Unassigned Delivery', 'Batch cancelled', `${batch.id} was cancelled: ${reason}`, `/admin/batches/${batch.id}`, batch.id, at)
+}
+
+/**
+ * Progress is derived from the child deliveries. A single completion never
+ * completes the batch; a cancellation updates the remaining group.
  */
 function advanceBatchAfterOrder(data: OperationsState, delivery: Delivery, outcome: 'Completed' | 'Cancelled' | 'Unassigned', at: string) {
   if (!delivery.batchId) return
   const batch = data.batches.find((item) => item.id === delivery.batchId)
   if (!batch) return
-  if (batch.currentOrderId !== delivery.id) {
-    refreshBatchStatus(data, batch, at)
+  if (outcome === 'Unassigned') {
+    releaseBatchForReassignment(data, batch, `${delivery.id} was declined or withdrawn.`, at, 'Batch needs reassignment', 'Batch offer rejected')
     return
   }
-  batch.currentOrderId = null
-  batch.updatedAt = at
-  if (outcome === 'Completed') {
-    const next = nextBatchOrder(batch, data.deliveries)
-    if (next && batch.partnerId) {
-      try {
-        dispatchBatchOrder(data, batch, next, at)
-        addBatchEvent(data, batch, 'Progress updated', `${delivery.id} completed; ${next.id} dispatched next.`, at)
-      } catch (error) {
-        batch.status = 'Pending assignment'
-        batch.updatedAt = at
-        addBatchEvent(
-          data,
-          batch,
-          'Progress updated',
-          `${delivery.id} completed, but the next order could not be dispatched: ${error instanceof Error ? error.message : 'unknown error'}`,
-          at,
-        )
-        notify(data, 'Unassigned Delivery', 'Batch needs reassignment', `${batch.id} could not dispatch the next order automatically. Assign the batch again.`, `/admin/batches/${batch.id}`, batch.id, at)
-      }
-    } else {
-      addBatchEvent(data, batch, 'Progress updated', `${delivery.id} completed.`, at)
-    }
-  } else {
-    batch.status = 'Pending assignment'
-    batch.partnerId = null
-    batch.partnerAppUid = null
-    batch.updatedAt = at
-    addBatchEvent(data, batch, 'Progress updated', `${delivery.id} is ${outcome.toLowerCase()}; the batch needs a new partner.`, at)
-    notify(data, 'Unassigned Delivery', 'Batch needs reassignment', `${batch.id} is waiting for a new partner after ${delivery.id} was ${outcome.toLowerCase()}.`, `/admin/batches/${batch.id}`, batch.id, at)
+  if (outcome === 'Cancelled') {
+    cancelBatchGroup(data, batch, delivery.cancellationReason || `Cancelled after ${delivery.id}`, at)
+    return
   }
   refreshBatchStatus(data, batch, at)
-}
-
-function cancelBatchOrder(data: OperationsState, delivery: Delivery, reason: string, at: string) {
-  if (delivery.status === 'Completed' || delivery.status === 'Cancelled') return false
-  const previous = delivery.status
-  if (delivery.assignmentId) releaseAssignment(data, delivery.assignmentId, `Batch cancelled: ${reason}`, at)
-  delivery.assignmentId = null
-  delivery.status = 'Cancelled'
-  delivery.cancelledByPartner = false
-  delivery.cancellationReason = reason
-  delivery.statusBeforeDelay = null
-  for (const offer of activeOffers(data, delivery.id)) {
-    offer.status = 'Cancelled'
-    offer.respondedAt = at
-    offer.note = `Batch cancelled: ${reason}`
-    offer.stateHistory.push({ status: 'Cancelled', at })
-  }
-  audit(data, 'Delivery cancelled', 'Delivery', delivery.id, previous, 'Cancelled', reason, at)
-  return true
 }
 
 function removeBatchOrder(data: OperationsState, batch: DeliveryBatch, orderId: string, reason: string, at: string) {
   if (!batch.orderIds.includes(orderId)) throw new Error('This order is not part of the batch.')
-  if (batch.currentOrderId === orderId) throw new Error('The currently dispatched order cannot be removed. Reassign or cancel the batch first.')
+  if (batch.status !== 'Pending assignment' || batch.partnerId) {
+    throw new Error('Orders cannot be added, removed, or replaced after the batch is published.')
+  }
   const delivery = findDelivery(data, orderId)
-  if (delivery.status === 'Completed' || delivery.status === 'Cancelled') throw new Error('Completed or cancelled orders cannot be removed from a batch.')
   if (delivery.assignmentId) throw new Error('This order has an active assignment and cannot be removed.')
-  batch.orderIds = batch.orderIds.filter((id) => id !== orderId)
-  if (!batch.orderIds.length) throw new Error('A batch must contain at least one order.')
+  const remainingIds = batch.orderIds.filter((id) => id !== orderId)
+  if (remainingIds.length < MIN_BATCH_ORDERS) throw new Error(`A batch must contain at least ${MIN_BATCH_ORDERS} orders.`)
+  const remainingOrders = remainingIds.map((id) => findDelivery(data, id))
+  const grouping = getBatchGrouping(remainingOrders, batch.routeConfirmed)
+  if (!grouping.eligible) throw new Error(`Removing this order would break the grouping rule: ${grouping.reasons.join('; ')}.`)
+  batch.orderIds = remainingIds
   delivery.batchId = null
+  delivery.batchSize = null
   delivery.batchSequence = null
-  batch.route = buildBatchRoute(batchOrders(data, batch), at)
+  batch.groupingRule = grouping.rule
+  batch.route = buildManualBatchRoute(remainingOrders, at)
   batch.updatedAt = at
   addBatchEvent(data, batch, 'Order removed', `${orderId} removed from the batch.`, at, reason)
   audit(data, 'Batch order removed', 'Batch', batch.id, orderId, `${batch.orderIds.length} orders`, reason, at)
   refreshBatchStatus(data, batch, at)
+}
+
+function expireBatchOffers(data: OperationsState, now: number) {
+  const at = new Date(now).toISOString()
+  let expired = 0
+  for (const batch of data.batches) {
+    if (batch.status !== 'Assigned' || !batch.offerExpiresAt) continue
+    if (Date.parse(batch.offerExpiresAt) > now) continue
+    const orders = batchOrders(data, batch)
+    if (orders.some((order) => order.liveStatus && !['assigned', 'rejected', 'cancelled'].includes(order.liveStatus))) continue
+    releaseBatchForReassignment(data, batch, 'The batch offer expired before the partner accepted it.', at, 'Batch offer expired', 'Batch offer expired')
+    expired += 1
+  }
+  return expired
 }
 
 function fallbackAfterTimeout(data: OperationsState, deliveryId: string, at: string) {
@@ -1290,6 +1402,8 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
         id, pickup: action.pickup.trim(), drop: action.drop.trim(),
         pickupAddress: `Pickup point · ${action.pickup.trim()}`,
         dropAddress: `Drop point · ${action.drop.trim()}`,
+        pickupPincode: action.pickupPincode ?? null,
+        dropPincode: action.dropPincode ?? null,
         pickupLocation: action.pickupLocation,
         dropLocation: action.dropLocation,
         packageSize: action.packageSize, estimatedWeightKg: action.weight,
@@ -1317,6 +1431,7 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
     }
     case 'delivery.update': {
       const delivery = findDelivery(data, action.deliveryId)
+      if (delivery.batchId) throw new Error('Orders in a batch cannot be edited. Remove the order from a pending batch before changing its details.')
       if (delivery.status === 'Completed' || delivery.status === 'Cancelled') {
         throw new Error('Completed or cancelled deliveries cannot be edited.')
       }
@@ -1363,6 +1478,8 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       const dropChanged = delivery.drop !== drop
       delivery.pickup = pickup
       delivery.drop = drop
+      delivery.pickupPincode = action.pickupPincode ?? null
+      delivery.dropPincode = action.dropPincode ?? null
       if (pickupChanged) delivery.pickupAddress = pickup
       if (dropChanged) delivery.dropAddress = drop
       delivery.pickupLocation = action.pickupLocation ?? delivery.pickupLocation
@@ -1496,6 +1613,15 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       requireValue(action.reason, 'Cancellation reason')
       if (delivery.status === 'Completed') throw new Error('Completed deliveries cannot be cancelled.')
       if (delivery.status === 'Cancelled') throw new Error('This delivery is already cancelled.')
+      if (delivery.batchId) {
+        const batch = findBatch(data, delivery.batchId)
+        if (batch.status === 'Completed' || batch.status === 'Cancelled') {
+          throw new Error(`This batch is already ${batch.status.toLowerCase()}.`)
+        }
+        const completed = batchOrders(data, batch).filter((order) => order.status === 'Completed').length
+        cancelBatchGroup(data, batch, action.reason.trim(), at)
+        return { message: `Batch ${batch.id} cancelled. ${completed} completed order${completed === 1 ? '' : 's'} preserved.` }
+      }
       const previous = delivery.status
       if (delivery.assignmentId) releaseAssignment(data, delivery.assignmentId, `Cancelled: ${action.reason.trim()}`, at)
       delivery.assignmentId = null
@@ -1515,7 +1641,7 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
     }
     case 'batch.create': {
       const orderIds = [...new Set(action.orderIds)]
-      if (orderIds.length < 2) throw new Error('Select at least two orders for a batch.')
+      if (orderIds.length < MIN_BATCH_ORDERS) throw new Error(`Select at least ${MIN_BATCH_ORDERS} orders for a batch.`)
       if (orderIds.length > MAX_BATCH_ORDERS) throw new Error(`A batch can contain at most ${MAX_BATCH_ORDERS} orders.`)
       if (data.batches.some((batch) => batch.id === action.batchId)) throw new Error(`${action.batchId} is already used by another batch.`)
       const orders = orderIds.map((id) => findDelivery(data, id))
@@ -1523,6 +1649,8 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
         const eligibility = getBatchOrderEligibility(data, order)
         if (!eligibility.eligible) throw new Error(`${order.id} cannot be batched: ${eligibility.reasons.join('; ')}.`)
       }
+      const grouping = getBatchGrouping(orders, action.routeConfirmed === true)
+      if (!grouping.eligible) throw new Error(`These deliveries cannot be grouped: ${grouping.reasons.join('; ')}.`)
       const batch: DeliveryBatch = {
         id: action.batchId,
         orderIds,
@@ -1538,18 +1666,21 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
         completedAt: null,
         cancelledAt: null,
         cancellationReason: null,
-        currentOrderId: null,
-        route: action.route ?? buildBatchRoute(orders, at),
+        groupingRule: grouping.rule,
+        routeConfirmed: action.routeConfirmed === true,
+        offerExpiresAt: null,
+        route: action.route ?? buildManualBatchRoute(orders, at),
         events: [],
         updatedAt: at,
       }
       data.batches.unshift(batch)
       orders.forEach((delivery, index) => {
         delivery.batchId = batch.id
+        delivery.batchSize = orders.length
         delivery.batchSequence = index + 1
       })
-      addBatchEvent(data, batch, 'Batch created', `${orders.length} orders grouped for one partner.`, at, action.reason ?? null)
-      audit(data, 'Batch created', 'Batch', batch.id, '—', `${orders.length} orders`, action.reason ?? 'Batch created from selected orders.', at)
+      addBatchEvent(data, batch, 'Batch created', `${orders.length} orders grouped (${grouping.rule}).`, at, action.reason ?? null)
+      audit(data, 'Batch created', 'Batch', batch.id, '—', `${orders.length} orders · ${grouping.rule}`, action.reason ?? 'Batch created from selected orders.', at)
       if (action.partnerId) {
         const partner = findPartner(data, action.partnerId)
         assignBatch(data, batch, partner, at, 'Initial batch assignment', false)
@@ -1573,21 +1704,6 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       assignBatch(data, batch, partner, at, action.reason, true)
       return { message: `${partner.name} reassigned to batch ${batch.id}.` }
     }
-    case 'batch.dispatch-next': {
-      const batch = findBatch(data, action.batchId)
-      if (!batch.partnerId) throw new Error('Assign a partner before dispatching the next order.')
-      if (batch.currentOrderId) {
-        const current = data.deliveries.find((delivery) => delivery.id === batch.currentOrderId)
-        if (current && current.status !== 'Completed' && current.status !== 'Cancelled') {
-          throw new Error('Finish or cancel the current order before dispatching the next one.')
-        }
-      }
-      const next = nextBatchOrder(batch, data.deliveries)
-      if (!next) throw new Error('There is no queued order available to dispatch.')
-      const partner = dispatchBatchOrder(data, batch, next, at)
-      refreshBatchStatus(data, batch, at)
-      return { message: `${next.id} dispatched to ${partner.name}.` }
-    }
     case 'batch.remove-order': {
       const batch = findBatch(data, action.batchId)
       requireValue(action.reason, 'Removal reason')
@@ -1600,20 +1716,8 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       if (batch.status === 'Completed' || batch.status === 'Cancelled') {
         throw new Error(`This batch is already ${batch.status.toLowerCase()}.`)
       }
-      const orders = batchOrders(data, batch)
-      let cancelled = 0
-      for (const order of orders) {
-        if (cancelBatchOrder(data, order, action.reason, at)) cancelled += 1
-      }
-      const completed = orders.filter((order) => order.status === 'Completed').length
-      batch.status = completed > 0 ? 'Partially completed' : 'Cancelled'
-      batch.cancelledAt = at
-      batch.cancellationReason = action.reason.trim()
-      batch.currentOrderId = null
-      batch.updatedAt = at
-      addBatchEvent(data, batch, 'Batch cancelled', `${cancelled} order${cancelled === 1 ? '' : 's'} cancelled; ${completed} already completed.`, at, action.reason)
-      audit(data, 'Batch cancelled', 'Batch', batch.id, `${orders.length} orders`, `${cancelled} cancelled`, action.reason, at)
-      notify(data, 'Unassigned Delivery', 'Batch cancelled', `${batch.id} was cancelled: ${action.reason.trim()}`, `/admin/batches/${batch.id}`, batch.id, at)
+      const completed = batchOrders(data, batch).filter((order) => order.status === 'Completed').length
+      cancelBatchGroup(data, batch, action.reason.trim(), at)
       return { message: `Batch ${batch.id} cancelled. ${completed} completed order${completed === 1 ? '' : 's'} preserved.` }
     }
     case 'offer.create': {
@@ -2105,6 +2209,19 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
           delivery.publishError = action.ok ? null : message
         }
       }
+      if (action.targetType === 'Batch') {
+        const batch = data.batches.find((item) => item.id === action.targetId)
+        if (batch) {
+          for (const order of batchOrders(data, batch)) {
+            if (order.publicationStatus !== 'Pending' && order.publicationStatus !== 'Failed') continue
+            order.publicationStatus = action.ok
+              ? order.status === 'Unassigned' ? 'Not linked' : 'Published'
+              : 'Failed'
+            order.publishError = action.ok ? null : message
+          }
+          batch.updatedAt = action.at
+        }
+      }
       if (action.ok) {
         const cached = data.partnerAppRecords.find((item) => item.id === action.recordId)
         if (cached) {
@@ -2120,12 +2237,14 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
           syncLinkedPartnerAvailability(data)
         }
       }
-      audit(data, 'Partner app account updated', action.targetType, action.targetId,
-        'Admin decision recorded locally',
-        action.ok ? 'delivery_app account updated' : 'delivery_app account update failed',
-        message, action.at)
+      if (action.targetType !== 'Batch') {
+        audit(data, 'Partner app account updated', action.targetType, action.targetId,
+          'Admin decision recorded locally',
+          action.ok ? 'delivery_app account updated' : 'delivery_app account update failed',
+          message, action.at)
+      }
       return action.ok
-        ? { message: `delivery_app account updated for ${action.targetId}.` }
+        ? { message: action.targetType === 'Batch' ? `Batch ${action.targetId} published to delivery_app.` : `delivery_app account updated for ${action.targetId}.` }
         : { message: `delivery_app update failed for ${action.targetId}: ${message}`, kind: 'error' }
     }
     case 'notification.read': {
@@ -2274,6 +2393,8 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
     }
     case 'offer.expire-due':
       throw new Error('Internal offer sweep must be handled by the scheduler.')
+    case 'batch.expire-due':
+      throw new Error('Internal batch offer sweep must be handled by the scheduler.')
     case 'delivery.sync-live-orders':
       throw new Error('Live order reconciliation must be handled by the scheduler.')
     case 'state.hydrate':
@@ -2359,6 +2480,17 @@ export function appReducer(frame: AppFrame, action: OperationAction): AppFrame {
       return { ...frame, data, sequence: frame.sequence + 1, feedback: { id: frame.sequence + 1, kind: 'info', message: `${count} offer${count === 1 ? '' : 's'} timed out.` } }
     } catch (error) {
       return { ...frame, sequence: frame.sequence + 1, feedback: { id: frame.sequence + 1, kind: 'error', message: error instanceof Error ? error.message : 'Offer timeout could not be recorded.' } }
+    }
+  }
+
+  if (action.type === 'batch.expire-due') {
+    const data = structuredClone(frame.data)
+    try {
+      const count = expireBatchOffers(data, action.now)
+      if (!count) return frame
+      return { ...frame, data, sequence: frame.sequence + 1, feedback: { id: frame.sequence + 1, kind: 'info', message: `${count} batch offer${count === 1 ? '' : 's'} expired.` } }
+    } catch (error) {
+      return { ...frame, sequence: frame.sequence + 1, feedback: { id: frame.sequence + 1, kind: 'error', message: error instanceof Error ? error.message : 'Batch offer timeout could not be recorded.' } }
     }
   }
 

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { userCan } from '../domain/admin'
-import { batchDispatchState, batchStatusFor, buildBatchRoute, getPartnerBatchEligibility, nextBatchOrder } from '../domain/batches'
+import { batchChildState, batchStatusFor, buildManualBatchRoute, getPartnerBatchEligibility } from '../domain/batches'
 import type { Delivery, DeliveryBatch, OperationsState } from '../domain/model'
 import { Button, ConfirmDialog, Dialog, EmptyState, Icon, Panel, PanelHeading, StatusBadge, formatDate } from '../components/ui'
 import { MapPreview, type MapPoint } from '../components/MapPreview'
@@ -46,20 +46,37 @@ export function BatchDetailPage({ data, open, batchId }: { data: OperationsState
   const orders = ordersFor(data, batch)
   const status = batchStatusFor(batch, data.deliveries)
   const partner = batch.partnerId ? data.partners.find((item) => item.id === batch.partnerId) : undefined
-  const currentOrder = orders.find((order) => order.id === batch.currentOrderId)
-  const nextOrder = nextBatchOrder(batch, data.deliveries)
-  const currentOrderActive = Boolean(currentOrder && currentOrder.status !== 'Completed' && currentOrder.status !== 'Cancelled')
-  const route = batch.route ?? buildBatchRoute(orders)
+  const route = batch.route ?? buildManualBatchRoute(orders)
   const canAssign = userCan(frame.data.user, 'assignment')
   const canManage = userCan(frame.data.user, 'delivery-management')
   const terminal = status === 'Completed' || status === 'Cancelled'
+  const editableGroup = batch.status === 'Pending assignment' && !batch.partnerId
+  const reassignBlocked = orders.some((order) => order.status === 'Completed'
+    || order.status === 'Cancelled'
+    || order.status === 'In Transit'
+    || (order.liveStatus && !['assigned', 'rejected', 'cancelled'].includes(order.liveStatus)))
+  // Reassignment is evaluated without the batch's own current assignments.
+  const eligibilityData: OperationsState = batch.partnerId
+    ? {
+        ...data,
+        assignments: data.assignments.map((assignment) => (
+          assignment.status === 'Active' && batch.orderIds.includes(assignment.deliveryId)
+            ? { ...assignment, status: 'Released' as const }
+            : assignment
+        )),
+      }
+    : data
   const partnerRows = data.partners.map((candidate) => ({
     partner: candidate,
-    ...getPartnerBatchEligibility(data, candidate, orders),
+    ...getPartnerBatchEligibility(eligibilityData, candidate, orders),
   }))
   const selectedPartner = partnerRows.find((row) => row.partner.id === partnerId)
   const completedCount = orders.filter((order) => order.status === 'Completed').length
   const cancelledCount = orders.filter((order) => order.status === 'Cancelled').length
+  const pickupPincodes = [...new Set(orders.map((order) => order.pickupPincode).filter((value): value is string => Boolean(value)))]
+  const dropPincodes = [...new Set(orders.map((order) => order.dropPincode).filter((value): value is string => Boolean(value)))]
+  const pickupPincodeLabel = pickupPincodes.length === 1 ? pickupPincodes[0] : pickupPincodes.length ? 'Mixed' : 'Missing'
+  const dropPincodeLabel = dropPincodes.length === 1 ? dropPincodes[0] : dropPincodes.length ? 'Mixed' : 'Missing'
 
   function openPartnerDialog() {
     setPartnerId(batch?.partnerId ?? '')
@@ -82,8 +99,7 @@ export function BatchDetailPage({ data, open, batchId }: { data: OperationsState
     <div className="detail-action-bar">
       <div className="detail-state"><span className="record-id-large">{batch.id}</span><StatusBadge status={status} /><span className="created-label">Created {formatDate(batch.createdAt)} by {batch.createdBy}</span></div>
       <div className="detail-actions">
-        {!terminal && <Button size="small" variant="secondary" disabled={!canAssign} title={canAssign ? undefined : 'Assignment access required'} onClick={openPartnerDialog}><Icon name="partners" size={15} />{batch.partnerId ? 'Reassign partner' : 'Assign partner'}</Button>}
-        {!terminal && batch.partnerId && nextOrder && !currentOrderActive && <Button size="small" variant="quiet" disabled={!canAssign} onClick={() => dispatch({ type: 'batch.dispatch-next', batchId: batch.id })}><Icon name="route" size={15} />Dispatch next order</Button>}
+        {!terminal && <Button size="small" variant="secondary" disabled={!canAssign || reassignBlocked} title={!canAssign ? 'Assignment access required' : reassignBlocked ? 'Reassignment is blocked after a child is accepted, started, completed or cancelled.' : undefined} onClick={openPartnerDialog}><Icon name="partners" size={15} />{batch.partnerId ? 'Reassign partner' : 'Assign partner'}</Button>}
         {!terminal && <Button size="small" variant="danger" disabled={!canManage} onClick={() => setCancelOpen(true)}><Icon name="close" size={15} />Cancel batch</Button>}
         <Button size="small" variant="quiet" onClick={() => open('/admin/batches')}><Icon name="arrow" size={14} className="icon-flip" />All batches</Button>
       </div>
@@ -94,24 +110,25 @@ export function BatchDetailPage({ data, open, batchId }: { data: OperationsState
       <span><Icon name="check-circle" size={15} /><b>{completedCount}</b> delivered</span><i />
       <span><Icon name="alert" size={15} /><b>{cancelledCount}</b> cancelled</span><i />
       <span><Icon name="partners" size={15} />{partner ? `${partner.name} · ${partner.id}` : 'No partner assigned'}</span><i />
-      <span><Icon name="route" size={15} />{route.totalDistanceKm} km · {route.totalDurationMinutes} min</span>
+      <span><Icon name="route" size={15} />{batch.groupingRule}</span>
     </div>
 
     <div className="batch-detail-grid">
       <div className="batch-detail-main">
         <Panel>
-          <PanelHeading title="Orders in this batch" detail="Each order keeps its own status, assignment, milestones, and delivery OTP." />
-          <div className="table-scroll"><table className="data-table batch-order-table"><thead><tr><th>#</th><th>Order</th><th>Status</th><th>Dispatch</th><th>OTP</th><th>Window</th><th aria-label="Actions" /></tr></thead><tbody>
+          <PanelHeading title="Orders in this batch" detail="All children publish together. Each order keeps its own status, assignment, milestones, OTP and proof." />
+          <div className="table-scroll"><table className="data-table batch-order-table"><thead><tr><th>#</th><th>Order</th><th>Status</th><th>Batch state</th><th>OTP</th><th>Pincodes</th><th>Window</th><th aria-label="Actions" /></tr></thead><tbody>
             {orders.map((order, index) => {
               const assignment = order.assignmentId ? data.assignments.find((item) => item.id === order.assignmentId && item.status === 'Active') : undefined
-              const dispatchState = batchDispatchState(batch, order)
-              const canRemove = dispatchState === 'Queued' && !terminal && canManage
+              const childState = batchChildState(batch, order)
+              const canRemove = editableGroup && canManage
               return <tr key={order.id}>
                 <td><strong>{order.batchSequence ?? index + 1}</strong></td>
                 <td><button className="record-id" onClick={() => open(`/admin/deliveries/${order.id}`)}>{order.id}</button><small className="cell-subtext">{order.pickup} <Icon name="arrow" size={12} /> {order.drop}</small></td>
                 <td><StatusBadge status={order.status} />{order.cancelledByPartner && <small className="cell-subtext">Partner cancelled</small>}</td>
-                <td><StatusBadge status={dispatchState} />{batch.currentOrderId === order.id && <small className="cell-subtext">Current order</small>}</td>
+                <td><StatusBadge status={childState} />{order.publicationStatus && <small className={`publish-state publish-${order.publicationStatus.toLowerCase().replace(/\s+/g, '-')}`}>{order.publicationStatus}</small>}</td>
                 <td>{assignment?.dropOtp ? <span className="batch-otp-issued"><Icon name="shield" size={13} />Issued</span> : <span className="muted-text">—</span>}</td>
+                <td><small>{order.pickupPincode || '—'} → {order.dropPincode || '—'}</small></td>
                 <td>{formatDate(order.scheduledStart, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td>
                 <td>{canRemove ? <Button size="small" variant="quiet" onClick={() => setRemoveTarget(order.id)}>Remove</Button> : <span className="muted-text">—</span>}</td>
               </tr>
@@ -128,22 +145,22 @@ export function BatchDetailPage({ data, open, batchId }: { data: OperationsState
       <aside className="batch-detail-side">
         <Panel>
           <PanelHeading title="Partner" detail={partner ? 'Assigned delivery partner' : 'Waiting for assignment'} />
-          {partner ? <div className="batch-partner-card"><span className="profile-large-avatar">{partner.name.split(' ').map((part) => part[0]).join('').replace('.', '')}</span><div><strong>{partner.name}</strong><small>{partner.id} · {partner.vehicle}</small><StatusBadge status={partner.availability} /><small>Capacity {partner.maxActiveOrders ?? 3} orders per batch</small></div></div> : <EmptyState title="No partner assigned" detail="Assign an eligible partner to start sequential dispatch." action={!terminal && canAssign ? <Button variant="primary" onClick={openPartnerDialog}>Assign partner</Button> : undefined} />}
-          {partner && <div className="batch-partner-facts"><div><span>Assigned</span><strong>{formatDate(batch.assignedAt)}</strong></div><div><span>Accepted</span><strong>{formatDate(batch.acceptedAt)}</strong></div><div><span>Completed</span><strong>{formatDate(batch.completedAt)}</strong></div><div><span>Capacity</span><strong>{batch.capacity} orders</strong></div><div><span>Current order</span><strong>{currentOrder?.id ?? 'None'}</strong></div><div><span>Next queued</span><strong>{nextOrder?.id ?? 'None'}</strong></div></div>}
+          {partner ? <div className="batch-partner-card"><span className="profile-large-avatar">{partner.name.split(' ').map((part) => part[0]).join('').replace('.', '')}</span><div><strong>{partner.name}</strong><small>{partner.id} · {partner.vehicle}</small><StatusBadge status={partner.availability} /><small>Capacity {batch.capacity} orders per batch</small></div></div> : <EmptyState title="No partner assigned" detail="Assign an eligible partner to publish the whole group atomically." action={!terminal && canAssign ? <Button variant="primary" onClick={openPartnerDialog}>Assign partner</Button> : undefined} />}
+          {partner && <div className="batch-partner-facts"><div><span>Assigned</span><strong>{formatDate(batch.assignedAt)}</strong></div><div><span>Accepted</span><strong>{formatDate(batch.acceptedAt)}</strong></div><div><span>Completed</span><strong>{formatDate(batch.completedAt)}</strong></div><div><span>Offer expires</span><strong>{formatDate(batch.offerExpiresAt)}</strong></div><div><span>Capacity</span><strong>{batch.capacity} orders</strong></div><div><span>Grouping</span><strong>{batch.groupingRule}</strong></div></div>}
         </Panel>
 
         <Panel>
-          <PanelHeading title="Planned route" detail={`${route.provider} · ${route.stops.length} stops`} />
-          <div className="batch-route-metrics"><div><span>Distance</span><strong>{route.totalDistanceKm} km</strong></div><div><span>Duration</span><strong>{route.totalDurationMinutes} min</strong></div><div><span>Pickup spread</span><strong>{route.pickupSpreadKm} km</strong></div><div><span>Drop spread</span><strong>{route.dropSpreadKm} km</strong></div><div><span>Detour</span><strong>{route.detourPercent}%</strong></div><div><span>Calculated</span><strong>{formatDate(route.calculatedAt)}</strong></div></div>
-          {route.warnings.length > 0 && <div className="batch-route-warnings">{route.warnings.map((warning) => <span key={warning}><Icon name="alert" size={14} />{warning}</span>)}</div>}
-          <MapPreview points={batchMapPoints(batch, orders)} ariaLabel={`Planned route for ${batch.id}`} />
-          <div className="batch-stop-list">{route.stops.map((stop) => <div key={`${stop.sequence}-${stop.deliveryId}-${stop.type}`} className={`batch-stop batch-stop-${stop.type}`}><b>{stop.sequence}</b><span><strong>{stop.type === 'pickup' ? 'Pickup' : 'Drop'} · {stop.deliveryId}</strong><small>{stop.label}</small><small>{stop.completedAt ? `Completed ${formatDate(stop.completedAt)}` : stop.scheduledAt ? `Planned ${formatDate(stop.scheduledAt)}` : 'No time recorded'}</small></span></div>)}</div>
+          <PanelHeading title="Batch order and map" detail="Operator-selected order; no route optimisation or travel-time estimate." />
+          <div className="batch-route-metrics"><div><span>Pickup pincode</span><strong>{pickupPincodeLabel}</strong></div><div><span>Drop pincode</span><strong>{dropPincodeLabel}</strong></div><div><span>Route confirmation</span><strong>{batch.routeConfirmed ? 'Confirmed' : 'Pincode match'}</strong></div><div><span>Child count</span><strong>{orders.length} / {batch.capacity}</strong></div><div><span>Created</span><strong>{formatDate(batch.createdAt)}</strong></div><div><span>Updated</span><strong>{formatDate(batch.updatedAt)}</strong></div></div>
+          {route.warnings.length > 0 && <div className="batch-route-warnings">{route.warnings.map((warning) => <span key={warning}><Icon name="info" size={14} />{warning}</span>)}</div>}
+          <MapPreview points={batchMapPoints(batch, orders)} ariaLabel={`Batch map for ${batch.id}`} />
+          <div className="batch-stop-list">{orders.map((order, index) => <div key={order.id} className="batch-stop"><b>{order.batchSequence ?? index + 1}</b><span><strong>{order.id}</strong><small>{order.pickup} ({order.pickupPincode || '—'}) → {order.drop} ({order.dropPincode || '—'})</small><small>{order.status}{order.liveStatus ? ` · ${order.liveStatus}` : ''}</small></span></div>)}</div>
         </Panel>
       </aside>
     </div>
 
     {partnerDialog && <Dialog title={batch.partnerId ? `Reassign ${batch.id}` : `Assign ${batch.id}`} onClose={() => setPartnerDialog(false)} wide>
-      <p className="dialog-description">Only partners with available presence, valid documents, compatible vehicles, service-area coverage, and enough batch capacity can be selected.</p>
+      <p className="dialog-description">The whole group is published in one atomic commit. The partner must be eligible for every child and cannot already have another active batch.</p>
       <div className="batch-partner-options">{partnerRows.map(({ partner: candidate, eligible, reasons, capacity, activeOrderCount }) => <label key={candidate.id} className={`batch-partner-option ${partnerId === candidate.id ? 'selected' : ''} ${!eligible ? 'ineligible' : ''}`}>
         <input type="radio" name="batch-detail-partner" checked={partnerId === candidate.id} disabled={!eligible} onChange={() => setPartnerId(candidate.id)} />
         <span className="batch-partner-copy"><strong>{candidate.name}</strong><small>{candidate.id} · {candidate.vehicle} · {candidate.availability}</small><small>{candidate.serviceAreas.slice(0, 2).join(', ') || 'No service area'} · capacity {capacity} · active {activeOrderCount}</small>{reasons.length > 0 && <em>{reasons.slice(0, 3).join(' · ')}</em>}</span>
@@ -152,7 +169,7 @@ export function BatchDetailPage({ data, open, batchId }: { data: OperationsState
       <div className="dialog-actions"><Button onClick={() => setPartnerDialog(false)}>Cancel</Button><Button variant="primary" disabled={!selectedPartner?.eligible || (Boolean(batch.partnerId) && reason.trim().length < 4)} onClick={confirmPartner}>{batch.partnerId ? 'Reassign batch' : 'Assign batch'}</Button></div>
     </Dialog>}
 
-    {cancelOpen && <ConfirmDialog title={`Cancel ${batch.id}?`} detail="The current and queued orders are cancelled. Orders that are already delivered stay completed and are not changed." reasonLabel="Cancellation reason" confirmLabel="Cancel batch" danger onCancel={() => setCancelOpen(false)} onConfirm={(value) => { dispatch({ type: 'batch.cancel', batchId: batch.id, reason: value.trim() || 'Batch cancelled by the administrator.' }); setCancelOpen(false) }} />}
+    {cancelOpen && <ConfirmDialog title={`Cancel ${batch.id}?`} detail="Every open child is cancelled together. Children that are already delivered stay completed and are not changed." reasonLabel="Cancellation reason" confirmLabel="Cancel batch" danger onCancel={() => setCancelOpen(false)} onConfirm={(value) => { dispatch({ type: 'batch.cancel', batchId: batch.id, reason: value.trim() || 'Batch cancelled by the administrator.' }); setCancelOpen(false) }} />}
     {removeTarget && <ConfirmDialog title={`Remove ${removeTarget} from ${batch.id}?`} detail="The order stays in the delivery queue and can be batched again later. This does not cancel the order." reasonLabel="Removal reason" confirmLabel="Remove order" onCancel={() => setRemoveTarget(null)} onConfirm={(value) => { dispatch({ type: 'batch.remove-order', batchId: batch.id, orderId: removeTarget, reason: value.trim() || 'Removed from batch by the administrator.' }); setRemoveTarget(null) }} />}
   </div>
 }

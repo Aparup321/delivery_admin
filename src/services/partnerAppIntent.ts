@@ -76,6 +76,7 @@ export type PartnerAppWriteIntent =
     note: string | null
     dropOtp: string | null
     batchId?: string | null
+    batchSize?: number | null
     batchSequence?: number | null
     expiresAt: string
     requestedAt: string
@@ -118,6 +119,114 @@ export type PartnerAppWriteIntent =
     reason: string
     at: string
   }
+  | {
+    kind: 'delivery-batch-assignment'
+    targetType: 'Batch'
+    targetId: string
+    batchId: string
+    batchSize: number
+    children: DeliveryBatchChildIntent[]
+  }
+  | {
+    kind: 'delivery-batch-unassign'
+    targetType: 'Batch'
+    targetId: string
+    batchId: string
+    reason: string
+    at: string
+    children: Array<{ deliveryId: string }>
+  }
+  | {
+    kind: 'delivery-batch-cancel'
+    targetType: 'Batch'
+    targetId: string
+    batchId: string
+    reason: string
+    at: string
+    children: Array<{ deliveryId: string }>
+  }
+
+export interface DeliveryBatchChildIntent {
+  deliveryId: string
+  partnerAppUid: string
+  partnerName: string
+  partnerVehicle: string
+  category: 'Grocery' | 'Restaurant'
+  pickupName: string
+  pickupAddress: string
+  pickupLatitude: number
+  pickupLongitude: number
+  dropName: string
+  dropAddress: string
+  dropLatitude: number
+  dropLongitude: number
+  distanceKm: number
+  etaMinutes: number
+  earnings: number
+  itemCount: number
+  paymentMode: 'Prepaid' | 'Cash on delivery' | 'UPI'
+  customerName: string | null
+  customerPhone: string | null
+  customerUid?: string | null
+  orderValue: number | null
+  collectAmount: number | null
+  note: string | null
+  dropOtp: string | null
+  expiresAt: string
+  requestedAt: string
+  at: string
+}
+
+function appVehicleType(value: string | null | undefined) {
+  const normalized = (value ?? '').toLowerCase()
+  if (normalized.includes('scooter')) return 'scooter'
+  if (normalized.includes('bicycle') || normalized.includes('cycle')) return 'bicycle'
+  if (normalized.includes('foot') || normalized.includes('walk')) return 'foot'
+  return 'bike'
+}
+
+function batchChildIntent(
+  delivery: OperationsState['deliveries'][number],
+  assignment: OperationsState['assignments'][number],
+  partner: OperationsState['partners'][number],
+  expiresAt: string,
+  at: string,
+): DeliveryBatchChildIntent {
+  const pickupCoordinate = delivery.pickupLocation ?? serviceAreaCoordinate(delivery.pickup)
+  const dropCoordinate = delivery.dropLocation ?? serviceAreaCoordinate(delivery.drop)
+  const distanceKm = coordinateDistanceKm(pickupCoordinate, dropCoordinate)
+  const instructions = delivery.specialInstructions.trim()
+  return {
+    deliveryId: delivery.id,
+    partnerAppUid: partner.partnerAppUid!,
+    partnerName: partner.name,
+    partnerVehicle: partner.vehicle,
+    category: delivery.category ?? 'Grocery',
+    pickupName: delivery.pickup,
+    pickupAddress: delivery.pickupAddress,
+    pickupLatitude: pickupCoordinate.latitude,
+    pickupLongitude: pickupCoordinate.longitude,
+    dropName: delivery.drop,
+    dropAddress: delivery.dropAddress,
+    dropLatitude: dropCoordinate.latitude,
+    dropLongitude: dropCoordinate.longitude,
+    distanceKm,
+    etaMinutes: estimateEtaMinutes(distanceKm),
+    earnings: delivery.partnerEarnings ?? estimatePartnerEarnings(distanceKm),
+    itemCount: delivery.itemCount ?? 1,
+    paymentMode: delivery.paymentMode ?? 'Prepaid',
+    customerName: delivery.customerName?.trim() || null,
+    customerPhone: delivery.customerPhone?.trim() || null,
+    customerUid: delivery.customerUid?.trim() || null,
+    orderValue: delivery.orderValue ?? null,
+    collectAmount: delivery.collectAmount ?? null,
+    note: instructions && instructions !== 'No special instructions' ? instructions : null,
+    dropOtp: assignment.dropOtp,
+    expiresAt,
+    requestedAt: at,
+    at,
+  }
+}
 
 /**
  * Turns the same audit entries that record an Administrator's decision into
@@ -215,6 +324,67 @@ export function buildPartnerAppWriteIntent(data: OperationsState, log: AuditLogE
       partnerAppUid: previousPartner.partnerAppUid,
       reason: log.reason,
       at: log.timestamp,
+    }
+  }
+
+  if (log.eventType === 'Batch assigned' || log.eventType === 'Batch reassigned') {
+    const batch = data.batches.find((item) => item.id === log.targetId)
+    const partner = batch?.partnerId ? data.partners.find((item) => item.id === batch.partnerId) : undefined
+    if (!batch || !partner?.partnerAppUid) return null
+    const expiresAt = batch.offerExpiresAt ?? new Date(new Date(log.timestamp).getTime() + data.settings.offerTimeoutMinutes * 60_000).toISOString()
+    const children: DeliveryBatchChildIntent[] = []
+    for (const orderId of batch.orderIds) {
+      const delivery = data.deliveries.find((item) => item.id === orderId)
+      const assignment = data.assignments.find((item) => item.deliveryId === orderId && item.status === 'Active')
+      if (!delivery || !assignment) return null
+      children.push(batchChildIntent(delivery, assignment, partner, expiresAt, log.timestamp))
+    }
+    return {
+      kind: 'delivery-batch-assignment',
+      targetType: 'Batch',
+      targetId: batch.id,
+      batchId: batch.id,
+      batchSize: batch.orderIds.length,
+      children,
+    }
+  }
+
+  if (log.eventType === 'Batch offer expired' || log.eventType === 'Batch offer rejected') {
+    const batch = data.batches.find((item) => item.id === log.targetId)
+    if (!batch?.partnerAppUid) return null
+    const children = batch.orderIds
+      .filter((id) => {
+        const status = data.deliveries.find((delivery) => delivery.id === id)?.status
+        return status !== 'Completed' && status !== 'Cancelled'
+      })
+      .map((deliveryId) => ({ deliveryId }))
+    if (!children.length) return null
+    return {
+      kind: 'delivery-batch-unassign',
+      targetType: 'Batch',
+      targetId: batch.id,
+      batchId: batch.id,
+      reason: log.reason,
+      at: log.timestamp,
+      children,
+    }
+  }
+
+  if (log.eventType === 'Batch cancelled') {
+    const batch = data.batches.find((item) => item.id === log.targetId)
+    if (!batch?.partnerAppUid) return null
+    const children = batch.orderIds
+      .filter((id) => data.deliveries.find((delivery) => delivery.id === id)?.status !== 'Completed')
+      .map((deliveryId) => ({ deliveryId }))
+    if (!children.length) return null
+    return {
+      kind: 'delivery-batch-cancel',
+      targetType: 'Batch',
+      targetId: batch.id,
+      batchId: batch.id,
+      reason: log.reason,
+      at: log.timestamp,
+      children,
     }
   }
 

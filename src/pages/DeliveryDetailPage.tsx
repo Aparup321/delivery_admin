@@ -80,8 +80,8 @@ export function DeliveryDetailPage({ data, delivery, open }: Props) {
         <Panel>
           <PanelHeading title="Delivery information" detail="Local record" />
           <div className="detail-info-grid">
-            <div className="detail-info-item"><span>Pickup</span><strong><Icon name="pin" size={15} />{delivery.pickup}</strong><small>{delivery.pickupAddress}</small></div>
-            <div className="detail-info-item"><span>Drop</span><strong><Icon name="pin" size={15} />{delivery.drop}</strong><small>{delivery.dropAddress}</small></div>
+            <div className="detail-info-item"><span>Pickup</span><strong><Icon name="pin" size={15} />{delivery.pickup}</strong><small>{delivery.pickupAddress}{delivery.pickupPincode ? ` · ${delivery.pickupPincode}` : ''}</small></div>
+            <div className="detail-info-item"><span>Drop</span><strong><Icon name="pin" size={15} />{delivery.drop}</strong><small>{delivery.dropAddress}{delivery.dropPincode ? ` · ${delivery.dropPincode}` : ''}</small></div>
             <div className="detail-info-item"><span>Package</span><strong><Icon name="deliveries" size={15} />{delivery.packageSize} · {delivery.estimatedWeightKg > 0 ? `${delivery.estimatedWeightKg.toFixed(1)} kg` : 'weight not provided'}</strong><small>Vehicle requirement: {delivery.vehicleRequirement}</small></div>
             <div className="detail-info-item"><span>Scheduled window</span><strong><Icon name="calendar" size={15} />{formatDate(delivery.scheduledStart)} — {formatDate(delivery.scheduledEnd)}</strong><small>Times are local schedule values</small></div>
             <div className="detail-info-item detail-instructions"><span>Special instructions</span><strong>{delivery.specialInstructions || 'No special instructions'}</strong><small>Customer details are shared only with the assigned partner.</small></div>
