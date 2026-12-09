@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import type { Delivery, DeliveryLocation, OperationsState, PackageSize, VehicleType } from '../domain/model'
+import type { Delivery, DeliveryLocation, DeliveryProvenance, DeliveryVerificationMethod, OperationsState, PackageSize, VehicleType } from '../domain/model'
 import { coordinateDistanceKm, estimatePartnerEarnings } from '../domain/estimates'
 import { Button, ConfirmDialog, Dialog, EmptyState, Icon, Panel, StatusBadge, formatDate } from '../components/ui'
 import { userCan } from '../domain/admin'
@@ -70,7 +70,7 @@ function FieldError({ message }: { message?: string }) {
 }
 
 function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClose: () => void }) {
-  const { dispatch } = useOperations()
+  const { dispatch, frame } = useOperations()
   const editing = Boolean(delivery)
   // Legacy console deliveries may only have an area name. Reuse the same
   // service-area coordinate fallback as the assignment/map logic so editing
@@ -108,6 +108,11 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
   const [paymentMode, setPaymentMode] = useState<Delivery['paymentMode']>(delivery?.paymentMode ?? 'Prepaid')
   const [customerName, setCustomerName] = useState(delivery?.customerName ?? '')
   const [customerPhone, setCustomerPhone] = useState(delivery?.customerPhone ?? '')
+  const [externalOrderRef, setExternalOrderRef] = useState(delivery?.provenance?.externalReference?.displayId ?? '')
+  const [sellerName, setSellerName] = useState(delivery?.provenance?.seller?.name ?? '')
+  const [sellerPhone, setSellerPhone] = useState(delivery?.provenance?.seller?.phone ?? '')
+  const [verificationMethod, setVerificationMethod] = useState<DeliveryVerificationMethod>(delivery?.provenance?.verification?.method ?? 'seller_callback')
+  const [verificationRef, setVerificationRef] = useState(delivery?.provenance?.verification?.evidenceRef ?? '')
   const [orderValue, setOrderValue] = useState(() => {
     const initialAmount = delivery
       ? delivery.paymentMode === 'Cash on delivery'
@@ -122,6 +127,7 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
   const [end, setEnd] = useState(() => localInputValue(delivery ? new Date(delivery.scheduledEnd) : new Date(Date.now() + 3 * 60 * 60_000)))
   const [errors, setErrors] = useState<DeliveryFormErrors>({})
   const errorSummaryRef = useRef<HTMLDivElement>(null)
+  const submittingRef = useRef(false)
   const [instructions, setInstructions] = useState(
     delivery?.specialInstructions && delivery.specialInstructions !== 'No special instructions'
       ? delivery.specialInstructions
@@ -349,6 +355,25 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
     else if (!Number.isFinite(endsAt)) next.end = 'Choose a valid delivery window end.'
     else if (Number.isFinite(startsAt) && endsAt <= startsAt) next.end = 'The delivery window end must be after the start.'
 
+    if (sellerPhone.trim() && phoneDigits(sellerPhone).length < 7) {
+      next.sellerPhone = 'Enter a valid seller phone number, or leave it blank.'
+    }
+    if (!delivery && verificationRef.trim().length < 4) {
+      next.verificationRef = 'Record how the operator verified this job before creating it.'
+    }
+    const reference = externalOrderRef.trim()
+    if (reference) {
+      const cutoff = Date.now() - 48 * 60 * 60_000
+      const sellerKey = sellerName.trim().toLowerCase()
+      const duplicate = frame.data.deliveries.find((item) => {
+        if (item.id === delivery?.id || item.status === 'Cancelled') return false
+        if (new Date(item.createdAt).getTime() < cutoff) return false
+        if (item.provenance?.externalReference?.displayId.trim().toLowerCase() !== reference.toLowerCase()) return false
+        return !sellerKey || (item.provenance?.seller?.name ?? '').trim().toLowerCase() === sellerKey
+      })
+      if (duplicate) next.externalOrderRef = `A recent delivery (${duplicate.id}) already uses this reference. Check for a duplicate job.`
+    }
+
     setErrors(next)
     if (Object.keys(next).length) {
       window.requestAnimationFrame(() => {
@@ -363,7 +388,9 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (submittingRef.current) return
     if (!validateForm()) return
+    submittingRef.current = true
     const amount = paymentMode === 'Prepaid' ? null : parseAmount(orderValue)
     const details = {
       pickup,
@@ -390,7 +417,24 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
     if (delivery) {
       dispatch({ type: 'delivery.update', deliveryId: delivery.id, ...details })
     } else {
-      dispatch({ type: 'delivery.create', ...details })
+      const provenance: DeliveryProvenance = {
+        orderData: 'operator_entered',
+        seller: sellerName.trim() || sellerPhone.trim()
+          ? { name: sellerName.trim(), phone: phoneDigits(sellerPhone) }
+          : null,
+        externalReference: externalOrderRef.trim()
+          ? { trust: 'untrusted', system: 'manual', displayId: externalOrderRef.trim() }
+          : null,
+        verification: verificationRef.trim()
+          ? {
+            method: verificationMethod,
+            evidenceRef: verificationRef.trim(),
+            verifiedBy: frame.data.user.name,
+            verifiedAt: new Date().toISOString(),
+          }
+          : null,
+      }
+      dispatch({ type: 'delivery.create', ...details, provenance })
     }
     onClose()
   }
@@ -516,6 +560,16 @@ function DeliveryFormDialog({ delivery, onClose }: { delivery?: Delivery; onClos
         <label className={`field-label ${errors.start ? 'has-error' : ''}`}>Pickup / delivery window start<input type="datetime-local" data-delivery-field="start" aria-invalid={Boolean(errors.start)} value={start} onChange={(event) => setStart(event.target.value)} required /><FieldError message={errors.start} /></label>
         <label className={`field-label ${errors.end ? 'has-error' : ''}`}>Delivery window end<input type="datetime-local" data-delivery-field="end" aria-invalid={Boolean(errors.end)} value={end} onChange={(event) => setEnd(event.target.value)} required /><FieldError message={errors.end} /></label>
         <label className="field-label span-two">Special instructions<textarea rows={2} maxLength={180} value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Optional handling note" /></label>
+        {!editing && <>
+          <div className="soft-notice span-two">
+            <Icon name="info" size={15} /><span><strong>Operator-entered job.</strong> Seller and buyer information comes from an authorized operator and is not verified against NOMAD. This provenance is recorded with the delivery.</span>
+          </div>
+          <label className={`field-label ${errors.externalOrderRef ? 'has-error' : ''}`}>External order reference (optional)<input data-delivery-field="externalOrderRef" aria-invalid={Boolean(errors.externalOrderRef)} maxLength={80} value={externalOrderRef} onChange={(event) => setExternalOrderRef(event.target.value)} placeholder="Seller order or ticket reference" /><small className="field-help">Stored as an untrusted reference. A recent duplicate blocks creation.</small><FieldError message={errors.externalOrderRef} /></label>
+          <label className={`field-label ${errors.sellerName ? 'has-error' : ''}`}>Seller / shop name (optional)<input data-delivery-field="sellerName" aria-invalid={Boolean(errors.sellerName)} maxLength={120} value={sellerName} onChange={(event) => setSellerName(event.target.value)} placeholder="Shop the operator spoke with" /><FieldError message={errors.sellerName} /></label>
+          <label className={`field-label ${errors.sellerPhone ? 'has-error' : ''}`}>Seller phone (optional)<input type="tel" inputMode="tel" data-delivery-field="sellerPhone" aria-invalid={Boolean(errors.sellerPhone)} maxLength={20} value={sellerPhone} onChange={(event) => setSellerPhone(event.target.value.replace(/[^\d+\s()-]/g, '').slice(0, 20))} placeholder="Seller contact used for verification" /><FieldError message={errors.sellerPhone} /></label>
+          <label className={`field-label ${errors.verificationMethod ? 'has-error' : ''}`}>Operator verification method<select data-delivery-field="verificationMethod" value={verificationMethod} onChange={(event) => setVerificationMethod(event.target.value as DeliveryVerificationMethod)}><option value="seller_callback">Seller callback</option><option value="buyer_callback">Buyer callback</option><option value="in_person">In person</option><option value="seller_ticket">Seller ticket</option></select><FieldError message={errors.verificationMethod} /></label>
+          <label className={`field-label span-two ${errors.verificationRef ? 'has-error' : ''}`}>Verification evidence reference<input data-delivery-field="verificationRef" aria-invalid={Boolean(errors.verificationRef)} maxLength={160} value={verificationRef} onChange={(event) => setVerificationRef(event.target.value)} placeholder="Ticket ID, callback note, or other evidence" /><small className="field-help">Required for new jobs. The operator identity and timestamp are recorded automatically.</small><FieldError message={errors.verificationRef} /></label>
+        </>}
       </div>
   <div className="dialog-actions"><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary"><Icon name={editing ? 'edit' : 'plus'} size={15} />{editing ? 'Save changes' : 'Create delivery'}</Button></div>
     </form>
