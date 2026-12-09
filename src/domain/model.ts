@@ -407,6 +407,7 @@ export interface LiveOrderSnapshot {
   /** Customer Firebase Auth UID for delivery chat, when the ordering app sent one. */
   customerUid?: string | null
   note: string | null
+  /** Legacy admin-issued code when an older live document still carries one. */
   dropOtp: string | null
   batchId?: string | null
   batchSize?: number | null
@@ -432,7 +433,7 @@ export interface Assignment {
   releasedAt: string | null
   releaseReason: string | null
   attempt: number
-  /** 4-digit code the customer reads out to close the delivery. */
+  /** Legacy admin-issued code; new assignments leave this null. */
   dropOtp: string | null
 }
 

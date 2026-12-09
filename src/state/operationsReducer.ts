@@ -1,6 +1,5 @@
 import { adminUserFromAccount, normalizeAdminAccess, normalizeAdminEmail, userCan, userCanReadNotification } from '../domain/admin.ts'
 import { batchStatusFor, buildManualBatchRoute, DEFAULT_BATCH_CAPACITY, getBatchGrouping, getBatchOrderEligibility, getPartnerBatchEligibility, MAX_BATCH_ORDERS, MIN_BATCH_ORDERS } from '../domain/batches.ts'
-import { createDropOtp } from '../domain/estimates.ts'
 import { DELIVERY_MILESTONES, type AdminAccount, type AdminRole, type AdminSection, type Assignment, type AuditEventType, type AuditLogEntry, type BatchEvent, type BatchRoutePlan, type Delivery, type DeliveryBatch, type DeliveryMilestoneName, type DeliveryStatus, type DocumentStatus, type LiveOrderSnapshot, type NotificationCategory, type OperationsState, type Partner, type PartnerAppConfig, type PartnerAppDocument, type PartnerAppRecord, type PartnerAppTicket, type PartnerApplication, type PartnerDetailsUpdate, type PartnerDocumentReview, type PartnerPresence, type Permission } from '../domain/model.ts'
 import { createDemoState } from '../domain/seed.ts'
 import { getPartnerEligibility, getActiveAssignment, hasPartnerAccepted, isLivePartnerApproved, nextPartnerId, liveServiceAreas, livePresenceState } from '../domain/operations.ts'
@@ -1010,7 +1009,7 @@ function assignPartner(data: OperationsState, deliveryId: string, partnerId: str
     id: uid('ASN'), deliveryId, partnerId, assignedAt: at, assignedBy: data.user.name,
     status: 'Active' as const, releasedAt: null, releaseReason: null,
     attempt: data.assignments.filter((item) => item.deliveryId === deliveryId).length + 1,
-    dropOtp: createDropOtp(),
+    dropOtp: null,
   }
   data.assignments.unshift(assignment)
   delivery.assignmentId = assignment.id
@@ -1170,7 +1169,7 @@ function assignBatch(
       releasedAt: null,
       releaseReason: null,
       attempt: previousAssignments.length + 1,
-      dropOtp: createDropOtp(),
+      dropOtp: null,
     }
     data.assignments.unshift(assignment)
     order.assignmentId = assignment.id

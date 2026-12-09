@@ -1220,14 +1220,14 @@ test('assigning a linked partner builds a delivery offer write for delivery_app'
   frame = apply(assigned, { type: 'delivery.assign', deliveryId: createdId, partnerId: approved.data.applications.find((item) => item.partnerAppUid === 'live-assignee-uid')!.partnerId! })
   expectSuccess(frame)
   const assignment = frame.data.assignments.find((item) => item.deliveryId === createdId)!
-  assert.ok(assignment.dropOtp)
-  assert.match(assignment.dropOtp, /^\d{4}$/)
+  assert.equal(assignment.dropOtp, null)
   const assignLog = frame.data.auditLogs.find((item) => item.eventType === 'Delivery assigned' && item.targetId === createdId)!
   const intent = buildPartnerAppWriteIntent(frame.data, assignLog)
   assert.equal(intent?.kind, 'delivery-assignment')
   if (intent?.kind === 'delivery-assignment') {
     assert.equal(intent.partnerAppUid, 'live-assignee-uid')
     assert.equal(intent.deliveryId, createdId)
+    assert.equal(intent.dropOtp, null)
     assert.equal(intent.category, 'Grocery')
     assert.equal(intent.itemCount, 3)
     assert.equal(intent.paymentMode, 'Prepaid')
@@ -2528,6 +2528,7 @@ test('batch creation publishes every child with the same batch contract', () => 
   assert.equal(second.status, 'Assigned')
   assert.ok(first.assignmentId)
   assert.ok(second.assignmentId)
+  assert.ok(created.data.assignments.filter((item) => [first.id, second.id].includes(item.deliveryId)).every((item) => item.dropOtp === null))
   assert.equal(first.batchId, 'BAT-0001')
   assert.equal(second.batchId, 'BAT-0001')
   assert.equal(first.batchSize, 2)

@@ -104,7 +104,7 @@ export interface DeliveryAssignmentWrite {
   orderValue: number | null
   collectAmount: number | null
   note: string | null
-  /** 4-digit code the customer reads out; empty when the console has none. */
+  /** The console no longer issues a drop-off code; the buyer app provides it. */
   dropOtp: string | null
   /** Batch membership written by the console; the Partner App ignores it. */
   batchId?: string | null

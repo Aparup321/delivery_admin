@@ -210,7 +210,6 @@ function appVehicleType(value: string | null | undefined) {
 
 function batchChildIntent(
   delivery: OperationsState['deliveries'][number],
-  assignment: OperationsState['assignments'][number],
   partner: OperationsState['partners'][number],
   expiresAt: string,
   at: string,
@@ -244,7 +243,9 @@ function batchChildIntent(
     orderValue: delivery.orderValue ?? null,
     collectAmount: delivery.collectAmount ?? null,
     note: instructions && instructions !== 'No special instructions' ? instructions : null,
-    dropOtp: assignment.dropOtp,
+    // The buyer app generates the drop-off code; the partner records it at
+    // handover. The console never issues or publishes an OTP.
+    dropOtp: null,
     expiresAt,
     requestedAt: at,
     at,
@@ -422,7 +423,7 @@ export function buildPartnerAppWriteIntent(data: OperationsState, log: AuditLogE
       const delivery = data.deliveries.find((item) => item.id === orderId)
       const assignment = data.assignments.find((item) => item.deliveryId === orderId && item.status === 'Active')
       if (!delivery || !assignment) return null
-      children.push(batchChildIntent(delivery, assignment, partner, expiresAt, log.timestamp))
+      children.push(batchChildIntent(delivery, partner, expiresAt, log.timestamp))
     }
     return {
       kind: 'delivery-batch-assignment',
@@ -521,7 +522,9 @@ export function buildPartnerAppWriteIntent(data: OperationsState, log: AuditLogE
       orderValue: delivery.orderValue ?? null,
       collectAmount: delivery.collectAmount ?? null,
       note: instructions && instructions !== 'No special instructions' ? instructions : null,
-      dropOtp: assignment.dropOtp,
+      // The buyer app generates the drop-off code; the partner records it at
+      // handover. The console never issues or publishes an OTP.
+      dropOtp: null,
       batchId: delivery.batchId ?? null,
       batchSequence: delivery.batchSequence ?? null,
       expiresAt,

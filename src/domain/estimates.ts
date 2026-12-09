@@ -42,8 +42,3 @@ export function estimateEtaMinutes(distanceKm: number): number {
 export function estimatePartnerEarnings(distanceKm: number): number {
   return Math.round((35 + distanceKm * 12) / 5) * 5
 }
-
-/** 4-digit customer code used to verify the drop. */
-export function createDropOtp(): string {
-  return String(Math.floor(1000 + Math.random() * 9000))
-}
