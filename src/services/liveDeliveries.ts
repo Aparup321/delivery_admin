@@ -67,6 +67,10 @@ export interface LiveDelivery {
   customerUid: string | null
   note: string | null
   dropOtp: string | null
+  /** Buyer-app completion code written on the delivery, when present. */
+  buyerOtp: string | null
+  /** Absolute offer deadline written by the Admin App. */
+  expiresAt: string | null
   /** Batch membership written by the Admin App; ignored by the Partner App. */
   batchId: string | null
   batchSize: number | null
@@ -201,6 +205,8 @@ function normalizeLiveDelivery(document: unknown): LiveDelivery | null {
     customerUid: asText(fields.customerUid) || null,
     note: asText(fields.note) || null,
     dropOtp: asText(fields.dropOtp) || null,
+    buyerOtp: asText(fields.buyerOtp) || null,
+    expiresAt: asText(fields.expiresAt) || null,
     batchId: asText(fields.batchId) || null,
     batchSize: batchSize >= 2 && batchSize <= 3 ? Math.round(batchSize) : null,
     batchSequence: batchSequence > 0 ? Math.round(batchSequence) : null,

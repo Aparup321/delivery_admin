@@ -249,6 +249,7 @@ export function KycApplicationDetailsDialog({ item, application, record, documen
     : documents.length
   const phone = record?.phone ?? application?.maskedPhone ?? null
   const email = record?.email ?? application?.maskedEmail ?? null
+  const training = record ? frame.data.partnerAppTraining.find((entry) => entry.id === record.id) : undefined
   const canReviewDocuments = userCan(frame.data.user, 'document-review') && hasFirebaseAdminSession() && liveWritesAllowed()
   const [reviewing, setReviewing] = useState<{ key: string; status: 'Verified' | 'Rejected'; expiresAt: string; note: string } | null>(null)
   const [reviewBusy, setReviewBusy] = useState(false)
@@ -305,6 +306,7 @@ export function KycApplicationDetailsDialog({ item, application, record, documen
         <div><span>Email</span><strong>{email || '—'}</strong></div>
         <div><span>Vehicle</span><strong>{sentenceCase(item.vehicle) || '—'}</strong></div>
         <div><span>Service areas</span><strong>{item.serviceAreas.join(', ') || '—'}</strong></div>
+        <div><span>Onboarding training</span><strong>{training ? `${training.completed}/${training.total || '—'} completed` : 'Not synced'}</strong></div>
         <div><span>Submitted</span><strong>{formatDate(item.submittedAt, { month: 'short', day: 'numeric', year: 'numeric' })}</strong></div>
         {item.reviewedAt && <div><span>Reviewed</span><strong>{formatDate(item.reviewedAt, { month: 'short', day: 'numeric', year: 'numeric' })}</strong></div>}
         {record && item.applicationId && <div><span>delivery_app UID</span><strong>{record.id}</strong></div>}

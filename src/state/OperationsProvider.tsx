@@ -90,16 +90,20 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
       const demoLocalWorkflow = hasDemoLocalWorkflow(localHash)
       if (!remote) {
         if (demoLocalWorkflow) {
-          // Never seed the shared workflow with demo sample data. The operator
-          // must clear the demo leftovers before a real Firebase session.
-          setSharedReady(false)
-          setSharedState({
-            status: 'error',
-            lastSyncedAt: null,
-            updatedBy: null,
-            error: 'This browser still contains demo workflow data. Sign out, clear this site’s local data, then sign in again before using the shared Firebase workflow.',
+          // A real Firebase session must never keep presenting demo partners and
+          // deliveries as live data. Keep the current identity/settings and let
+          // the DELIVERY sync populate the empty workflow.
+          const hydrated = mergeSharedPayload(latestData.current, {
+            deliveries: [], partners: [], applications: [], documents: [], assignments: [],
+            offers: [], batches: [], partnerHistory: [], notifications: [], auditLogs: [],
           })
-          return
+          hydrated.partnerAppRecords = []
+          hydrated.partnerAppTickets = []
+          hydrated.partnerAppDocuments = []
+          hydrated.partnerAppTraining = []
+          hydrateGuard.current = true
+          dispatch({ type: 'state.hydrate', state: hydrated })
+          clearDemoLocalWorkflow()
         }
         lastSavedPayload.current = ''
         remoteRevision.current = 0
@@ -120,6 +124,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         hydrated.partnerAppRecords = []
         hydrated.partnerAppTickets = []
         hydrated.partnerAppDocuments = []
+        hydrated.partnerAppTraining = []
         hydrated.partnerApp = { ...hydrated.partnerApp, lastSyncAt: null, lastConnectedAt: null, lastError: null }
         hydrateGuard.current = true
         dispatch({ type: 'state.hydrate', state: hydrated })
@@ -323,6 +328,8 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
               : 'Prepaid' as const,
           note: item.note,
           dropOtp: item.dropOtp,
+          buyerOtp: item.buyerOtp,
+          expiresAt: item.expiresAt,
           batchId: item.batchId,
           batchSize: item.batchSize,
           batchSequence: item.batchSequence,

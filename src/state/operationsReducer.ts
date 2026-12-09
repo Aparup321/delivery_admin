@@ -1,6 +1,6 @@
 import { adminUserFromAccount, normalizeAdminAccess, normalizeAdminEmail, userCan, userCanReadNotification } from '../domain/admin.ts'
 import { batchStatusFor, buildManualBatchRoute, DEFAULT_BATCH_CAPACITY, getBatchGrouping, getBatchOrderEligibility, getPartnerBatchEligibility, MAX_BATCH_ORDERS, MIN_BATCH_ORDERS } from '../domain/batches.ts'
-import { DELIVERY_MILESTONES, type AdminAccount, type AdminRole, type AdminSection, type Assignment, type AuditEventType, type AuditLogEntry, type BatchEvent, type BatchRoutePlan, type Delivery, type DeliveryBatch, type DeliveryMilestoneName, type DeliveryStatus, type DocumentStatus, type LiveOrderSnapshot, type NotificationCategory, type OperationsState, type Partner, type PartnerAppConfig, type PartnerAppDocument, type PartnerAppRecord, type PartnerAppTicket, type PartnerApplication, type PartnerDetailsUpdate, type PartnerDocumentReview, type PartnerPresence, type Permission } from '../domain/model.ts'
+import { DELIVERY_MILESTONES, type AdminAccount, type AdminRole, type AdminSection, type Assignment, type AuditEventType, type AuditLogEntry, type BatchEvent, type BatchRoutePlan, type Delivery, type DeliveryBatch, type DeliveryMilestoneName, type DeliveryProvenance, type DeliveryStatus, type DocumentStatus, type LiveOrderSnapshot, type NotificationCategory, type OperationsState, type Partner, type PartnerAppConfig, type PartnerAppDocument, type PartnerAppRecord, type PartnerAppTicket, type PartnerApplication, type PartnerDetailsUpdate, type PartnerDocumentReview, type PartnerPresence, type PartnerTraining, type Permission } from '../domain/model.ts'
 import { createDemoState } from '../domain/seed.ts'
 import { getPartnerEligibility, getActiveAssignment, hasPartnerAccepted, isLivePartnerApproved, nextPartnerId, liveServiceAreas, livePresenceState } from '../domain/operations.ts'
 import { DEFAULT_SUSPENSION_DAYS, formatSuspensionEnd, isValidSuspensionDays, suspensionDaysLabel, suspensionEnd } from '../domain/suspension.ts'
@@ -12,7 +12,7 @@ export interface AppFrame {
 }
 
 export type OperationAction =
-  | { type: 'delivery.create'; pickup: string; drop: string; pickupPincode?: string | null; dropPincode?: string | null; pickupLocation?: Delivery['pickupLocation']; dropLocation?: Delivery['dropLocation']; packageSize: Delivery['packageSize']; weight: number; vehicle: Delivery['vehicleRequirement']; scheduledStart: string; scheduledEnd: string; instructions: string; category?: Delivery['category']; itemCount?: number; paymentMode?: Delivery['paymentMode']; earnings?: number | null; customerName?: string; customerPhone?: string; customerUid?: string; orderValue?: number | null; collectAmount?: number | null }
+  | { type: 'delivery.create'; pickup: string; drop: string; pickupPincode?: string | null; dropPincode?: string | null; pickupLocation?: Delivery['pickupLocation']; dropLocation?: Delivery['dropLocation']; packageSize: Delivery['packageSize']; weight: number; vehicle: Delivery['vehicleRequirement']; scheduledStart: string; scheduledEnd: string; instructions: string; category?: Delivery['category']; itemCount?: number; paymentMode?: Delivery['paymentMode']; earnings?: number | null; customerName?: string; customerPhone?: string; customerUid?: string; orderValue?: number | null; collectAmount?: number | null; provenance?: DeliveryProvenance | null }
   | { type: 'delivery.update'; deliveryId: string; pickup: string; drop: string; pickupPincode?: string | null; dropPincode?: string | null; pickupLocation?: Delivery['pickupLocation']; dropLocation?: Delivery['dropLocation']; packageSize: Delivery['packageSize']; weight: number; vehicle: Delivery['vehicleRequirement']; scheduledStart: string; scheduledEnd: string; instructions: string; category?: Delivery['category']; itemCount?: number; paymentMode?: Delivery['paymentMode']; earnings?: number | null; customerName?: string; customerPhone?: string; customerUid?: string; orderValue?: number | null; collectAmount?: number | null }
   | { type: 'delivery.assign'; deliveryId: string; partnerId: string }
   | { type: 'delivery.unassign'; deliveryId: string; reason: string }
@@ -46,7 +46,7 @@ export type OperationAction =
   | { type: 'application.reject'; applicationId: string; reason: string }
   | { type: 'partnerApp.save'; config: Pick<PartnerAppConfig, 'mode' | 'projectId' | 'apiKey' | 'databaseId' | 'partnersCollection' | 'endpointUrl'> & { storageBucket?: string } }
   | { type: 'partnerApp.connected'; at: string }
-  | { type: 'partnerApp.sync-result'; records: PartnerAppRecord[]; tickets?: PartnerAppTicket[]; documents?: PartnerAppDocument[]; at: string; silent?: boolean }
+  | { type: 'partnerApp.sync-result'; records: PartnerAppRecord[]; tickets?: PartnerAppTicket[]; documents?: PartnerAppDocument[]; training?: PartnerTraining[]; at: string; silent?: boolean }
   | { type: 'partnerApp.tickets'; tickets: PartnerAppTicket[]; at: string }
   | { type: 'partnerApp.presence'; presences: PartnerPresence[]; at: string; complete?: boolean }
   | { type: 'partnerApp.ticket-status'; ticketId: string; status: string; message?: string; at: string }
@@ -460,6 +460,7 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
         statusBeforeDelay: null,
         delayReason: null,
         assignmentId: null,
+        offerExpiresAt: order.expiresAt,
         milestones,
         category: order.category,
         itemCount: order.itemCount,
@@ -489,9 +490,14 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
       previousLiveStatus = delivery.liveStatus
       const shouldKeepDelay = delivery.status === 'Delayed'
         && (order.withdrawn || !['delivered', 'cancelled'].includes(order.nativeStatus))
-      delivery.liveStatus = order.rejected ? 'rejected' : order.nativeStatus
+      const rejectionAfterAcceptance = order.rejected && order.nativeStatus !== 'assigned'
+      delivery.liveStatus = rejectionAfterAcceptance ? order.nativeStatus : order.rejected ? 'rejected' : order.nativeStatus
       delivery.publicationStatus = 'Published'
       delivery.publishError = null
+      if ((delivery.offerExpiresAt ?? null) !== (order.expiresAt ?? null)) {
+        delivery.offerExpiresAt = order.expiresAt ?? null
+        localChanged = true
+      }
       if (delivery.batchId) {
         const batchId = delivery.batchId
         const batch = data.batches.find((item) => item.id === batchId)
@@ -584,7 +590,7 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
       ? data.assignments.find((item) => item.id === delivery.assignmentId && item.status === 'Active')
       : undefined
 
-    if (order.rejected) {
+    if (order.rejected && order.nativeStatus === 'assigned') {
       if (activeAssignment) {
         releaseAssignment(data, activeAssignment.id, 'Declined by the partner in delivery_app', at)
         delivery.assignmentId = null
@@ -599,6 +605,14 @@ function syncLiveOrders(data: OperationsState, orders: LiveOrderSnapshot[], at: 
         notify(data, 'Partner Rejected Offer', 'Partner declined the delivery', `${order.displayId} was declined${livePartner ? ` by ${livePartner.name}` : ''}. Reassign the order.`, `/admin/deliveries/${delivery.id}`, delivery.id, at)
       }
       advanceBatchAfterOrder(data, delivery, 'Unassigned', at)
+    } else if (order.rejected) {
+      // The partner app must not reject an offer after acceptance. Keep the
+      // assignment and surface the invalid transition instead of silently
+      // releasing an accepted delivery. Firestore rules/backend enforcement is
+      // still required to prevent the write itself.
+      if (previousLiveStatus !== 'rejected') {
+        audit(data, 'Partner rejection ignored', 'Delivery', delivery.id, order.nativeStatus, 'Assignment preserved', 'Partner attempted to reject after acceptance. The assignment was not released.', at)
+      }
     } else if (order.nativeStatus === 'delivered') {
       if (activeAssignment) {
         releaseAssignment(data, activeAssignment.id, 'Delivery completed by the partner app', at, 'Completed')
@@ -721,6 +735,28 @@ function adminVehicleFor(value: string | null): Partner['vehicle'] {
 
 function appVehicleType(vehicle: Partner['vehicle']) {
   return vehicle === 'On foot' ? 'foot' : vehicle.toLowerCase()
+}
+
+function normalizeProvenance(provenance: DeliveryProvenance | null | undefined, operator: string, at: string): DeliveryProvenance | null {
+  if (!provenance) return null
+  const sellerName = provenance.seller?.name.trim().replace(/\s+/g, ' ') ?? ''
+  const sellerPhone = provenance.seller?.phone.replace(/\D/g, '') ?? ''
+  const displayId = provenance.externalReference?.displayId.trim() ?? ''
+  const evidenceRef = provenance.verification?.evidenceRef.trim() ?? ''
+  if (!sellerName && !sellerPhone && !displayId && !evidenceRef) return null
+  return {
+    orderData: 'operator_entered',
+    seller: sellerName || sellerPhone ? { name: sellerName, phone: sellerPhone } : null,
+    externalReference: displayId ? { trust: 'untrusted', system: 'manual', displayId } : null,
+    verification: provenance.verification && evidenceRef
+      ? {
+        method: provenance.verification.method,
+        evidenceRef,
+        verifiedBy: provenance.verification.verifiedBy || operator,
+        verifiedAt: provenance.verification.verifiedAt || at,
+      }
+      : null,
+  }
 }
 
 /**
@@ -1013,6 +1049,7 @@ function assignPartner(data: OperationsState, deliveryId: string, partnerId: str
   }
   data.assignments.unshift(assignment)
   delivery.assignmentId = assignment.id
+  delivery.offerExpiresAt = new Date(new Date(at).getTime() + data.settings.offerTimeoutMinutes * 60_000).toISOString()
   delivery.cancelledByPartner = false
   delivery.cancellationReason = null
   if (reassigningCancelled) {
@@ -1173,6 +1210,7 @@ function assignBatch(
     }
     data.assignments.unshift(assignment)
     order.assignmentId = assignment.id
+    order.offerExpiresAt = batch.offerExpiresAt
     order.batchId = batch.id
     order.batchSize = orders.length
     order.batchSequence = index + 1
@@ -1399,6 +1437,21 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       const customerUid = action.customerUid?.trim() || undefined
       if (customerUid && (customerUid.length > 128 || /\s/.test(customerUid))) throw new Error('Customer app UID must be a single value up to 128 characters.')
       validateDeliveryPayment(action.paymentMode ?? 'Prepaid', action.orderValue, action.collectAmount)
+      const provenance = normalizeProvenance(action.provenance, data.user.name, at)
+      const externalReference = provenance?.externalReference?.displayId.toLowerCase()
+      if (externalReference) {
+        const cutoff = new Date(at).getTime() - 48 * 60 * 60_000
+        const sellerKey = provenance?.seller?.name.trim().toLowerCase() ?? ''
+        const duplicate = data.deliveries.find((item) => {
+          if (item.status === 'Cancelled') return false
+          if (new Date(item.createdAt).getTime() < cutoff) return false
+          const candidateRef = item.provenance?.externalReference?.displayId.trim().toLowerCase()
+          if (candidateRef !== externalReference) return false
+          if (!sellerKey) return true
+          return (item.provenance?.seller?.name ?? '').trim().toLowerCase() === sellerKey
+        })
+        if (duplicate) throw new Error(`A recent delivery (${duplicate.id}) already uses external reference ${provenance?.externalReference?.displayId}. Check for a duplicate before creating another job.`)
+      }
       const numbers = data.deliveries.map((item) => Number(item.id.replace(/\D/g, ''))).filter(Number.isFinite)
       const id = `DLV-${Math.max(1048, ...numbers) + 1}`
       const starts = new Date(action.scheduledStart)
@@ -1415,7 +1468,8 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
         packageSize: action.packageSize, estimatedWeightKg: action.weight,
         vehicleRequirement: action.vehicle, scheduledStart: starts.toISOString(), scheduledEnd: ends.toISOString(),
         specialInstructions: action.instructions.trim() || 'No special instructions',
-        createdAt: at, status: 'Unassigned', statusBeforeDelay: null, delayReason: null, assignmentId: null,
+        createdAt: at, provenance,
+        status: 'Unassigned', statusBeforeDelay: null, delayReason: null, assignmentId: null,
         milestones: DELIVERY_MILESTONES.map((name) => ({ name, completedAt: null, completedBy: null })),
         category: action.category ?? 'Grocery',
         itemCount: action.itemCount ?? 1,
@@ -1548,6 +1602,7 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       const partner = findPartner(data, assignment.partnerId)
       releaseAssignment(data, assignment.id, action.reason.trim() || 'Removed by administrator', at)
       delivery.assignmentId = null
+      delivery.offerExpiresAt = null
       delivery.status = 'Unassigned'
       delivery.milestones = delivery.milestones.map((milestone) => ({ ...milestone, completedAt: null, completedBy: null }))
       delivery.liveStatus = 'cancelled'
@@ -2207,6 +2262,7 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       }))
       data.partnerAppTickets = Array.isArray(action.tickets) ? action.tickets.slice(0, 1000) : data.partnerAppTickets
       data.partnerAppDocuments = Array.isArray(action.documents) ? action.documents.slice(0, 1000) : data.partnerAppDocuments
+      data.partnerAppTraining = Array.isArray(action.training) ? action.training.slice(0, 1000) : data.partnerAppTraining
       data.partnerApp.lastError = null
       data.partnerApp.lastSyncAt = action.at
       data.partnerApp.lastConnectedAt = action.at

@@ -171,17 +171,19 @@ function deliveryAssignmentFields(write: DeliveryAssignmentWrite) {
 }
 
 /**
- * Creates or replaces the offer document for the assigned partner. Replacing
- * is safe: assignment is the only writer of these fields, and a reassignment
- * intentionally moves `partnerUid` to the new partner.
+ * Creates or updates the offer document for the assigned partner. A masked
+ * update is used so reassignment never replaces the whole document: legacy
+ * `dropOtp` and any future buyer-code fields are preserved. A new document is
+ * still created from the fields below because the admin is the offer writer.
  */
 export async function writeDeliveryAssignment(write: DeliveryAssignmentWrite): Promise<void> {
+  const fields = deliveryAssignmentFields(write)
   await requestDeliveryDocument(
     write.config,
     write.token,
     write.deliveryId,
-    deliveryAssignmentFields(write),
-    null,
+    fields,
+    Object.keys(fields).filter((field) => field !== 'dropOtp'),
   )
 }
 
@@ -211,17 +213,21 @@ export function buildDeliveryBatchAssignmentCommitWrites(write: DeliveryBatchAss
   if (!partnerUid || write.children.some((child) => child.partnerAppUid !== partnerUid)) {
     throw new PartnerAppRequestError('Every child in a batch must use the same partnerUid.', firestoreDocumentsUrl(write.config))
   }
-  return write.children.map((child, index) => ({
-    deliveryId: child.deliveryId,
-    fields: deliveryAssignmentFields({
+  return write.children.map((child, index) => {
+    const fields = deliveryAssignmentFields({
       ...child,
       config: write.config,
       token: write.token,
       batchId: write.batchId,
       batchSize: write.batchSize,
       batchSequence: index + 1,
-    }),
-  }))
+    })
+    return {
+      deliveryId: child.deliveryId,
+      fields,
+      fieldPaths: Object.keys(fields).filter((field) => field !== 'dropOtp'),
+    }
+  })
 }
 
 function firestoreDocumentsUrl(config: PartnerAppConfig) {

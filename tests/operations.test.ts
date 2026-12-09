@@ -6,7 +6,7 @@ import { batchStatusFor, buildManualBatchRoute, getBatchGrouping, getPartnerBatc
 import { buildKycQueue, documentTracksExpiry, liveApplicationStatus, liveDocumentsBlocked, partnerVerification } from '../src/domain/kyc.ts'
 import { appReducer, type AppFrame, type OperationAction } from '../src/state/operationsReducer.ts'
 import { loadOperationsState, saveOperationsState } from '../src/data/persistence.ts'
-import { decodeFirestoreFields, isWithdrawalSupportTicket, normalizePartnerAppDocuments, normalizePartnerAppPresence, normalizePartnerAppRecords, parseFirebaseConfigJson, partnerAppCollectionDocumentEndpoint, partnerAppDocumentEndpoint, partnerAppEndpoint, syncPartnerAppPresence } from '../src/services/partnerApp.ts'
+import { decodeFirestoreFields, isWithdrawalSupportTicket, normalizePartnerAppDocuments, normalizePartnerAppPresence, normalizePartnerAppRecords, normalizePartnerAppTraining, parseFirebaseConfigJson, partnerAppCollectionDocumentEndpoint, partnerAppDocumentEndpoint, partnerAppEndpoint, syncPartnerAppPresence } from '../src/services/partnerApp.ts'
 import { buildPartnerAppWriteIntent } from '../src/services/partnerAppIntent.ts'
 import { buildDeliveryBatchAssignmentCommitWrites, type DeliveryBatchAssignmentWrite } from '../src/services/deliveryWrite.ts'
 import { normalizeLiveDeliveries, groupLiveDeliveriesByBatch } from '../src/services/liveDeliveries.ts'
@@ -77,6 +77,8 @@ function liveOrder(id: string, status: LiveOrderSnapshot['nativeStatus'] = 'deli
     paymentMode: 'Prepaid',
     note: null,
     dropOtp: '1234',
+    buyerOtp: null,
+    expiresAt: null,
     requestedAt: '2026-11-22T08:00:00.000Z',
     acceptedAt: '2026-11-22T08:01:00.000Z',
     completedAt: '2026-11-22T08:02:00.000Z',
@@ -2682,6 +2684,9 @@ test('batch assignment builds one atomic commit with batch fields on every child
   assert.equal(writes[1].fields.batchSequence, 2)
   assert.equal(writes[0].fields.partnerUid, 'partner-live-uid')
   assert.equal(writes[1].fields.partnerUid, 'partner-live-uid')
+  assert.ok(writes[0].fieldPaths?.includes('partnerUid'))
+  assert.equal(writes[0].fieldPaths?.includes('dropOtp'), false)
+  assert.equal(writes[1].fieldPaths?.includes('dropOtp'), false)
 })
 
 test('a failed batch publish marks every child as failed, never partially published', () => {
@@ -2940,6 +2945,8 @@ test('live deliveries from delivery_app are normalized for the operations map', 
           customerName: { stringValue: 'R. Das' },
           customerPhoneMasked: { stringValue: '+91 ***** 4321' },
           customerUid: { stringValue: 'customer-auth-2001' },
+          buyerOtp: { stringValue: '8642' },
+          expiresAt: { stringValue: '2026-11-16T09:05:00.000Z' },
           batchId: { stringValue: 'BATCH-2026-0001' },
           batchSize: { integerValue: '2' },
           batchSequence: { integerValue: '1' },
@@ -2984,6 +2991,8 @@ test('live deliveries from delivery_app are normalized for the operations map', 
   assert.equal(delivery.destination.latitude, 22.52)
   assert.equal(delivery.etaMinutes, 22)
   assert.equal(delivery.customerUid, 'customer-auth-2001')
+  assert.equal(delivery.buyerOtp, '8642')
+  assert.equal(delivery.expiresAt, '2026-11-16T09:05:00.000Z')
   assert.equal(delivery.batchId, 'BATCH-2026-0001')
   assert.equal(delivery.batchSize, 2)
   assert.equal(delivery.batchSequence, 1)
@@ -3216,4 +3225,87 @@ test('an administrator can update linked partner details and queue the delivery_
     assert.equal(intent.vehicleLicenceNumber, 'WB098765')
     assert.match(intent.reason, /support ticket/i)
   }
+})
+
+test('onboarding training progress is normalized from DELIVERY', () => {
+  const training = normalizePartnerAppTraining({
+    documents: [{
+      name: 'projects/delivery-231a0/databases/(default)/documents/training_progress/uid-training-1',
+      fields: {
+        partnerId: { stringValue: 'uid-training-1' },
+        completed: {
+          arrayValue: {
+            values: [
+              { booleanValue: true },
+              { booleanValue: true },
+              { booleanValue: true },
+              { booleanValue: false },
+              { booleanValue: false },
+              { booleanValue: false },
+            ],
+          },
+        },
+        completedCount: { integerValue: '3' },
+        updatedAt: { stringValue: '2026-12-10T08:00:00.000Z' },
+      },
+    }],
+  }, '2026-12-10T08:01:00.000Z')
+  assert.equal(training.length, 1)
+  assert.equal(training[0].id, 'uid-training-1')
+  assert.equal(training[0].completed, 3)
+  assert.equal(training[0].total, 6)
+  assert.equal(training[0].updatedAt, '2026-12-10T08:00:00.000Z')
+})
+
+test('manual delivery creation records operator provenance and blocks duplicate references', () => {
+  const frame = identifyMainAdmin(frameWithDemo())
+  const base = {
+    pickup: 'New Town', drop: 'Salt Lake', packageSize: 'Medium' as const, weight: 2,
+    vehicle: 'Bike' as const, scheduledStart: '2026-12-10T10:00:00.000Z', scheduledEnd: '2026-12-10T12:00:00.000Z',
+    instructions: 'Call the seller on arrival', category: 'Grocery' as const, itemCount: 2,
+    paymentMode: 'Prepaid' as const, earnings: 90, customerName: 'Operator supplied buyer',
+    customerPhone: '9876543210', orderValue: null, collectAmount: null,
+    provenance: {
+      orderData: 'operator_entered' as const,
+      seller: { name: 'FreshMart', phone: '9000000001' },
+      externalReference: { trust: 'untrusted' as const, system: 'manual' as const, displayId: 'SELLER-ORDER-1042' },
+      verification: {
+        method: 'seller_callback' as const,
+        evidenceRef: 'Callback at 10:12, seller confirmed order',
+        verifiedBy: 'Operations Administrator',
+        verifiedAt: '2026-12-10T09:30:00.000Z',
+      },
+    },
+  }
+  const created = apply(frame, { type: 'delivery.create', ...base })
+  expectSuccess(created)
+  const delivery = created.data.deliveries.find((item) => item.provenance?.externalReference?.displayId === 'SELLER-ORDER-1042')!
+  assert.equal(delivery.provenance?.orderData, 'operator_entered')
+  assert.equal(delivery.provenance?.seller?.name, 'FreshMart')
+  assert.equal(delivery.provenance?.verification?.method, 'seller_callback')
+  assert.equal(delivery.provenance?.verification?.verifiedBy, 'Operations Administrator')
+
+  const duplicate = apply(created, { type: 'delivery.create', ...base })
+  assert.equal(duplicate.feedback?.kind, 'error')
+  assert.match(duplicate.feedback?.message ?? '', /duplicate/i)
+})
+
+test('a partner rejection after acceptance is ignored and the assignment is preserved', () => {
+  const frame = identifyMainAdmin(frameWithDemo())
+  const delivery = frame.data.deliveries.find((item) => item.id === 'DLV-1048')!
+  assert.ok(delivery.assignmentId)
+  const order = liveOrder('DLV-1048', 'in_transit', {
+    partnerUid: 'live-reject-after-accept',
+    rejected: true,
+    events: [
+      { status: 'accepted', at: '2026-11-22T08:01:00.000Z' },
+      { status: 'in_transit', at: '2026-11-22T08:10:00.000Z' },
+    ],
+  })
+  const result = apply(frame, { type: 'delivery.sync-live-orders', at: '2026-11-22T08:12:00.000Z', orders: [order] })
+  expectSuccess(result)
+  const updated = result.data.deliveries.find((item) => item.id === 'DLV-1048')!
+  assert.equal(updated.assignmentId, delivery.assignmentId)
+  assert.notEqual(updated.status, 'Unassigned')
+  assert.ok(result.data.auditLogs.some((event) => event.eventType === 'Partner rejection ignored' && event.targetId === 'DLV-1048'))
 })

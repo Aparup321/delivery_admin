@@ -1,4 +1,4 @@
-import type { PartnerAppConfig, PartnerAppDocument, PartnerAppDocumentFile, PartnerAppRecord, PartnerAppTicket, PartnerDocumentReview, PartnerPresence } from '../domain/model.ts'
+import type { PartnerAppConfig, PartnerAppDocument, PartnerAppDocumentFile, PartnerAppRecord, PartnerAppTicket, PartnerDocumentReview, PartnerPresence, PartnerTraining } from '../domain/model.ts'
 import { resolvePartnerAppToken } from './firebaseAuth.ts'
 
 const TOKEN_KEY = 'picdrop-partner-app-token'
@@ -585,6 +585,40 @@ export async function syncPartnerAppDocuments(config: PartnerAppConfig, token: s
   if (config.mode !== 'firestore') return []
   const payload = await requestFirestoreCollection(config, token, 'partner_documents')
   return normalizePartnerAppDocuments(payload, new Date().toISOString())
+}
+
+/**
+ * Reads the partner's onboarding training checklist. The delivery_app stores
+ * one training_progress document per authenticated partner; the console only
+ * needs the completed count for the partner profile.
+ */
+export function normalizePartnerAppTraining(payload: unknown, syncedAt: string): PartnerTraining[] {
+  const documents = isRecord(payload) && Array.isArray(payload.documents) ? payload.documents : []
+  const training: PartnerTraining[] = []
+  for (const document of documents) {
+    if (!isRecord(document) || typeof document.name !== 'string' || !isRecord(document.fields)) continue
+    const id = document.name.split('/').pop()
+    if (!id) continue
+    const fields = decodeFirestoreFields(document.fields)
+    const completedList = Array.isArray(fields.completed) ? fields.completed.filter((value) => value === true) : []
+    const completedCount = typeof fields.completedCount === 'number'
+      ? Math.max(0, Math.floor(fields.completedCount))
+      : completedList.length
+    training.push({
+      id,
+      completed: completedCount,
+      total: Array.isArray(fields.completed) ? fields.completed.length : 0,
+      updatedAt: typeof fields.updatedAt === 'string' ? fields.updatedAt : null,
+      syncedAt,
+    })
+  }
+  return training
+}
+
+export async function syncPartnerAppTraining(config: PartnerAppConfig, token: string): Promise<PartnerTraining[]> {
+  if (config.mode !== 'firestore') return []
+  const payload = await requestFirestoreCollection(config, token, 'training_progress')
+  return normalizePartnerAppTraining(payload, new Date().toISOString())
 }
 
 /** Authenticated Storage download; avoids long-lived public KYC download URLs. */

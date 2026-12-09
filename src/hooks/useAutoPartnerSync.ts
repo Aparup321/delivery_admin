@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { AdminSession } from '../auth/adminSession'
-import type { PartnerAppDocument, PartnerAppRecord, PartnerAppTicket } from '../domain/model'
-import { readPartnerAppToken, syncPartnerAppDocuments, syncPartnerAppPresence, syncPartnerAppRecords, syncPartnerAppTickets } from '../services/partnerApp'
+import type { PartnerAppDocument, PartnerAppRecord, PartnerAppTicket, PartnerTraining } from '../domain/model'
+import { readPartnerAppToken, syncPartnerAppDocuments, syncPartnerAppPresence, syncPartnerAppRecords, syncPartnerAppTickets, syncPartnerAppTraining } from '../services/partnerApp'
 import { readFirebaseAdminSession } from '../services/firebaseAuth'
 import {
   activeQuotaMessage,
@@ -67,6 +67,15 @@ function documentsChanged(previous: PartnerAppDocument[], next: PartnerAppDocume
   return next.some((document) => previousById.get(document.id) !== JSON.stringify(document.files))
 }
 
+function trainingChanged(previous: PartnerTraining[], next: PartnerTraining[]) {
+  if (previous.length !== next.length) return true
+  const previousById = new Map(previous.map((training) => [training.id, training]))
+  return next.some((training) => {
+    const before = previousById.get(training.id)
+    return !before || before.completed !== training.completed || before.total !== training.total || before.updatedAt !== training.updatedAt
+  })
+}
+
 /**
  * Loads delivery_app partner records after a Firebase data connection and
  * keeps them fresh while the console stays open. The REST fallback refreshes
@@ -92,6 +101,7 @@ export function useAutoPartnerSync(session: AdminSession, enabled = true, option
   const recordsRef = useRef(frame.data.partnerAppRecords)
   const ticketsRef = useRef(frame.data.partnerAppTickets)
   const documentsRef = useRef(frame.data.partnerAppDocuments)
+  const trainingRef = useRef(frame.data.partnerAppTraining)
   const config = frame.data.partnerApp
   const connectionKey = [
     config.mode,
@@ -106,7 +116,8 @@ export function useAutoPartnerSync(session: AdminSession, enabled = true, option
     recordsRef.current = frame.data.partnerAppRecords
     ticketsRef.current = frame.data.partnerAppTickets
     documentsRef.current = frame.data.partnerAppDocuments
-  }, [frame.data.partnerAppRecords, frame.data.partnerAppTickets, frame.data.partnerAppDocuments])
+    trainingRef.current = frame.data.partnerAppTraining
+  }, [frame.data.partnerAppRecords, frame.data.partnerAppTickets, frame.data.partnerAppDocuments, frame.data.partnerAppTraining])
 
   useEffect(() => {
     if (!enabled || !readFirebaseAdminSession()) return
@@ -143,7 +154,7 @@ export function useAutoPartnerSync(session: AdminSession, enabled = true, option
       inFlight = true
       try {
         const token = readPartnerAppToken()
-        const [recordsResult, ticketsResult, documentsResult] = await Promise.allSettled([
+        const [recordsResult, ticketsResult, documentsResult, trainingResult] = await Promise.allSettled([
           syncPartnerAppRecords(config, token),
           // Optional collections may deploy after the core partner rules.
           // Keep the last successful cache when one of them fails instead of
@@ -151,15 +162,17 @@ export function useAutoPartnerSync(session: AdminSession, enabled = true, option
           // cannot read are deliberately emptied.
           includeTickets ? syncPartnerAppTickets(config, token) : Promise.resolve([]),
           includeDocuments ? syncPartnerAppDocuments(config, token) : Promise.resolve([]),
+          syncPartnerAppTraining(config, token),
         ])
         if (recordsResult.status === 'rejected') throw recordsResult.reason
         const records = recordsResult.value
         const tickets = ticketsResult.status === 'fulfilled' ? ticketsResult.value : ticketsRef.current
         const documents = documentsResult.status === 'fulfilled' ? documentsResult.value : documentsRef.current
+        const training = trainingResult.status === 'fulfilled' ? trainingResult.value : trainingRef.current
         if (!active) return
         clearQuotaBlock(config.projectId)
-        if (!recordsChanged(recordsRef.current, records) && !ticketsChanged(ticketsRef.current, tickets) && !documentsChanged(documentsRef.current, documents)) return
-        dispatch({ type: 'partnerApp.sync-result', records, tickets, documents, at: new Date().toISOString(), silent: true })
+        if (!recordsChanged(recordsRef.current, records) && !ticketsChanged(ticketsRef.current, tickets) && !documentsChanged(documentsRef.current, documents) && !trainingChanged(trainingRef.current, training)) return
+        dispatch({ type: 'partnerApp.sync-result', records, tickets, documents, training, at: new Date().toISOString(), silent: true })
       } catch (error) {
         if (!active) return
         // A quota-exhausted project keeps answering 429 until the daily reset;

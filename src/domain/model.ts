@@ -57,6 +57,7 @@ export type AuditEventType =
   | 'Batch completed'
   | 'Partner created'
   | 'Partner details updated'
+  | 'Partner rejection ignored'
   | 'Partner restricted'
   | 'Partner suspended'
   | 'Partner suspension expired'
@@ -91,6 +92,25 @@ export interface DeliveryLocation {
   longitude: number
 }
 
+export type DeliveryVerificationMethod = 'seller_callback' | 'buyer_callback' | 'in_person' | 'seller_ticket'
+
+/**
+ * Provenance for a manually entered delivery job. This records what an
+ * operator attested to; it is never proof that the external order is genuine
+ * or that it was verified against NOMAD.
+ */
+export interface DeliveryProvenance {
+  orderData: 'operator_entered'
+  seller: { name: string; phone: string } | null
+  externalReference: { trust: 'untrusted'; system: 'manual'; displayId: string } | null
+  verification: {
+    method: DeliveryVerificationMethod
+    evidenceRef: string
+    verifiedBy: string
+    verifiedAt: string
+  } | null
+}
+
 export interface Delivery {
   id: string
   pickup: string
@@ -106,10 +126,14 @@ export interface Delivery {
   scheduledEnd: string
   specialInstructions: string
   createdAt: string
+  /** Operator-entered attribution for manually created jobs. */
+  provenance?: DeliveryProvenance | null
   status: DeliveryStatus
   statusBeforeDelay: Exclude<DeliveryStatus, 'Delayed' | 'Cancelled' | 'Completed'> | null
   delayReason: string | null
   assignmentId: string | null
+  /** Deadline for the currently published offer, mirrored from the partner app. */
+  offerExpiresAt?: string | null
   /** True when the assigned partner cancelled after acceptance; the order can be reassigned. */
   cancelledByPartner?: boolean
   /** Latest cancellation reason from the console or partner app. */
@@ -388,6 +412,15 @@ export interface PartnerAppDocument {
   syncedAt: string
 }
 
+/** Read-only training progress synced from delivery_app's training_progress collection. */
+export interface PartnerTraining {
+  id: string
+  completed: number
+  total: number
+  updatedAt: string | null
+  syncedAt: string
+}
+
 export interface LiveOrderSnapshot {
   id: string
   displayId: string
@@ -409,6 +442,10 @@ export interface LiveOrderSnapshot {
   note: string | null
   /** Legacy admin-issued code when an older live document still carries one. */
   dropOtp: string | null
+  /** Buyer-app completion code when a delivery document carries one. */
+  buyerOtp: string | null
+  /** Absolute offer deadline on the shared delivery document. */
+  expiresAt: string | null
   batchId?: string | null
   batchSize?: number | null
   batchSequence?: number | null
@@ -538,6 +575,7 @@ export interface OperationsState {
   partnerAppRecords: PartnerAppRecord[]
   partnerAppTickets: PartnerAppTicket[]
   partnerAppDocuments: PartnerAppDocument[]
+  partnerAppTraining: PartnerTraining[]
   documents: PartnerDocument[]
   assignments: Assignment[]
   offers: AssignmentOffer[]

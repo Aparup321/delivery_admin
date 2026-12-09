@@ -5,6 +5,8 @@ import type { Delivery, DeliveryBatch, OperationsState } from '../domain/model'
 import { Button, ConfirmDialog, Dialog, EmptyState, Icon, Panel, PanelHeading, StatusBadge, formatDate } from '../components/ui'
 import { MapPreview, type MapPoint } from '../components/MapPreview'
 import { useOperations } from '../state/OperationsProvider'
+import { useLiveDeliveries } from '../hooks/useLiveDeliveries'
+import { hasFirebaseAdminSession } from '../services/firebaseAuth'
 
 function ordersFor(data: OperationsState, batch: DeliveryBatch): Delivery[] {
   return batch.orderIds
@@ -32,6 +34,8 @@ function batchMapPoints(batch: DeliveryBatch, orders: Delivery[]): MapPoint[] {
 
 export function BatchDetailPage({ data, open, batchId }: { data: OperationsState; open: (path: string) => void; batchId: string }) {
   const { frame, dispatch } = useOperations()
+  const live = useLiveDeliveries(data.partnerApp, hasFirebaseAdminSession())
+  const liveById = new Map(live.deliveries.map((delivery) => [delivery.id, delivery]))
   const batch = data.batches.find((item) => item.id === batchId)
   const [partnerDialog, setPartnerDialog] = useState(false)
   const [partnerId, setPartnerId] = useState('')
@@ -120,6 +124,8 @@ export function BatchDetailPage({ data, open, batchId }: { data: OperationsState
           <div className="table-scroll"><table className="data-table batch-order-table"><thead><tr><th>#</th><th>Order</th><th>Status</th><th>Batch state</th><th>Drop-off code</th><th>Pincodes</th><th>Window</th><th aria-label="Actions" /></tr></thead><tbody>
             {orders.map((order, index) => {
               const assignment = order.assignmentId ? data.assignments.find((item) => item.id === order.assignmentId && item.status === 'Active') : undefined
+              const liveChild = liveById.get(order.id)
+              const legacyCode = assignment?.dropOtp ?? liveChild?.dropOtp ?? null
               const childState = batchChildState(batch, order)
               const canRemove = editableGroup && canManage
               return <tr key={order.id}>
@@ -127,7 +133,7 @@ export function BatchDetailPage({ data, open, batchId }: { data: OperationsState
                 <td><button className="record-id" onClick={() => open(`/admin/deliveries/${order.id}`)}>{order.id}</button><small className="cell-subtext">{order.pickup} <Icon name="arrow" size={12} /> {order.drop}</small></td>
                 <td><StatusBadge status={order.status} />{order.cancelledByPartner && <small className="cell-subtext">Partner cancelled</small>}</td>
                 <td><StatusBadge status={childState} />{order.publicationStatus && <small className={`publish-state publish-${order.publicationStatus.toLowerCase().replace(/\s+/g, '-')}`}>{order.publicationStatus}</small>}</td>
-                <td>{assignment ? (assignment.dropOtp ? <span className="batch-otp-issued" title="Legacy admin-issued code"><Icon name="shield" size={13} />Legacy</span> : <span className="muted-text">Buyer-provided</span>) : <span className="muted-text">—</span>}</td>
+                <td>{liveChild?.buyerOtp ? <span className="batch-otp-issued"><Icon name="shield" size={13} />Buyer code issued</span> : legacyCode ? <span className="batch-otp-issued" title="Legacy admin-issued code"><Icon name="shield" size={13} />Legacy code</span> : assignment ? <span className="muted-text">Not issued</span> : <span className="muted-text">—</span>}</td>
                 <td><small>{order.pickupPincode || '—'} → {order.dropPincode || '—'}</small></td>
                 <td>{formatDate(order.scheduledStart, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td>
                 <td>{canRemove ? <Button size="small" variant="quiet" onClick={() => setRemoveTarget(order.id)}>Remove</Button> : <span className="muted-text">—</span>}</td>

@@ -133,6 +133,13 @@ function normalizeSavedState(parsed: OperationsState): OperationsState {
             : [],
         }))
       : [],
+    partnerAppTraining: Array.isArray(parsed.partnerAppTraining)
+      ? parsed.partnerAppTraining.map((training) => ({
+          ...training,
+          completed: Number.isFinite(training.completed) ? training.completed : 0,
+          total: Number.isFinite(training.total) ? training.total : 0,
+        }))
+      : [],
     batches: Array.isArray(parsed.batches)
       ? parsed.batches.map((batch) => ({
           ...batch,

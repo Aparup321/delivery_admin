@@ -81,6 +81,7 @@ function PartnerAppRecordDialog({ record, data, onClose, open }: { record: Partn
   const linkedPartner = linkedPartnerForRecord(data, record)
   const application = applicationForRecord(data, record, linkedPartner)
   const linkedByUid = data.partners.find((partner) => partner.partnerAppUid === record.id)
+  const training = data.partnerAppTraining.find((item) => item.id === record.id)
   const linkablePartners = data.partners.filter((partner) => !partner.partnerAppUid || partner.partnerAppUid === record.id).sort((a, b) => a.id.localeCompare(b.id))
   const recordStatus = (record.applicationStatus ?? '').toLowerCase()
   const firebaseSignedIn = hasFirebaseAdminSession()
@@ -107,6 +108,7 @@ function PartnerAppRecordDialog({ record, data, onClose, open }: { record: Partn
         <div><span>Presence</span><strong>{presenceText(record)}</strong></div>
         <div><span>Payout UPI</span><strong>{record.upiId || record.fields.upiId || 'Not provided'}</strong></div>
         <div><span>Admin partner</span><strong>{linkedPartner ? `${linkedPartner.id} · ${linkedPartner.name}` : '—'}</strong></div>
+        <div><span>Onboarding training</span><strong>{training ? `${training.completed}/${training.total || '—'} completed` : 'Not synced'}</strong></div>
         <div><span>Service areas</span><strong>{record.serviceAreas.length ? record.serviceAreas.join(', ') : '—'}</strong></div>
       </div>
 
@@ -507,6 +509,9 @@ export function PartnerProfilePage({ data, open, partnerId, initialDocumentId, i
   const liveRecord = partner?.partnerAppUid
     ? data.partnerAppRecords.find((record) => record.id === partner.partnerAppUid)
     : undefined
+  const liveTraining = partner?.partnerAppUid
+    ? data.partnerAppTraining.find((training) => training.id === partner.partnerAppUid)
+    : undefined
   const liveFields = liveRecord?.fields ?? {}
   const liveValue = (...keys: string[]) => keys.map((key) => liveFields[key]).find((value) => value?.trim()) ?? null
   const [dialog, setDialog] = useState<'restrict' | 'suspend' | 'restore' | 'availability' | null>(null)
@@ -582,7 +587,7 @@ export function PartnerProfilePage({ data, open, partnerId, initialDocumentId, i
     <div className="profile-columns">
       <div className="profile-main-column">
         <Panel><PanelHeading title="Partner and vehicle" detail={liveRecord ? 'Live synchronized partner details' : 'Live partner details are not synchronized'} />
-          <div className="profile-data-grid"><div><span>Firebase UID</span><strong>{liveRecord?.id ?? 'Not linked'}</strong></div><div><span>Vehicle</span><strong><Icon name={partner.vehicle === 'Van' ? 'van' : partner.vehicle === 'On foot' ? 'user' : 'bike'} size={16} />{liveValue('vehicleType', 'vehicle.type') ?? partner.vehicle}</strong></div><div><span>Payout UPI</span><strong>{partner.upiId ?? liveRecord?.upiId ?? liveValue('upiId') ?? 'Not provided'}</strong></div><div><span>Model</span><strong>{liveValue('vehicleModel', 'vehicle.model', 'model') ?? 'Not provided'}</strong></div><div><span>Colour</span><strong>{liveValue('vehicleColour', 'vehicle.color', 'colour', 'color') ?? 'Not provided'}</strong></div><div><span>Registration number</span><strong>{liveValue('vehicleRegistrationNumber', 'vehicle.registrationNumber', 'registrationNumber') ?? 'Not provided'}</strong></div><div><span>Licence number</span><strong>{liveValue('vehicleLicenceNumber', 'vehicle.licenceNumber', 'licenceNumber', 'licenseNumber') ?? 'Not provided'}</strong></div><div><span>Address</span><strong>{liveValue('addressLine', 'address', 'fullAddress') ?? 'Not provided'}</strong></div><div><span>City / pincode</span><strong>{[liveValue('city'), liveValue('pincode', 'postalCode')].filter(Boolean).join(' / ') || 'Not provided'}</strong></div><div><span>Service areas</span><strong>{partner.serviceAreas.join(', ') || liveServiceAreas(liveRecord).join(', ') || 'Not provided'}</strong></div><div><span>Batch capacity</span><strong>{partner.maxActiveOrders ?? DEFAULT_BATCH_CAPACITY} orders per batch</strong></div><div><span>Application status</span><strong>{liveRecord?.applicationStatus ?? 'Not synchronized'}</strong></div><div><span>Account state</span><strong>{liveRecord?.status ?? 'Not synchronized'}</strong></div><div><span>App presence</span><strong>{liveRecord ? livePresenceLabel : 'Not synchronized'}</strong></div></div>
+          <div className="profile-data-grid"><div><span>Firebase UID</span><strong>{liveRecord?.id ?? 'Not linked'}</strong></div><div><span>Vehicle</span><strong><Icon name={partner.vehicle === 'Van' ? 'van' : partner.vehicle === 'On foot' ? 'user' : 'bike'} size={16} />{liveValue('vehicleType', 'vehicle.type') ?? partner.vehicle}</strong></div><div><span>Payout UPI</span><strong>{partner.upiId ?? liveRecord?.upiId ?? liveValue('upiId') ?? 'Not provided'}</strong></div><div><span>Model</span><strong>{liveValue('vehicleModel', 'vehicle.model', 'model') ?? 'Not provided'}</strong></div><div><span>Colour</span><strong>{liveValue('vehicleColour', 'vehicle.color', 'colour', 'color') ?? 'Not provided'}</strong></div><div><span>Registration number</span><strong>{liveValue('vehicleRegistrationNumber', 'vehicle.registrationNumber', 'registrationNumber') ?? 'Not provided'}</strong></div><div><span>Licence number</span><strong>{liveValue('vehicleLicenceNumber', 'vehicle.licenceNumber', 'licenceNumber', 'licenseNumber') ?? 'Not provided'}</strong></div><div><span>Address</span><strong>{liveValue('addressLine', 'address', 'fullAddress') ?? 'Not provided'}</strong></div><div><span>City / pincode</span><strong>{[liveValue('city'), liveValue('pincode', 'postalCode')].filter(Boolean).join(' / ') || 'Not provided'}</strong></div><div><span>Service areas</span><strong>{partner.serviceAreas.join(', ') || liveServiceAreas(liveRecord).join(', ') || 'Not provided'}</strong></div><div><span>Batch capacity</span><strong>{partner.maxActiveOrders ?? DEFAULT_BATCH_CAPACITY} orders per batch</strong></div><div><span>Application status</span><strong>{liveRecord?.applicationStatus ?? 'Not synchronized'}</strong></div><div><span>Account state</span><strong>{liveRecord?.status ?? 'Not synchronized'}</strong></div><div><span>App presence</span><strong>{liveRecord ? livePresenceLabel : 'Not synchronized'}</strong></div><div><span>Onboarding training</span><strong>{liveTraining ? `${liveTraining.completed}/${liveTraining.total || '—'} completed` : 'Not synchronized'}</strong></div></div>
           {liveRecord && additionalLiveFields.length > 0 && <div className="submitted-fields"><strong>Additional submitted information</strong><div className="profile-data-grid">{additionalLiveFields.map(([key, value]) => <div key={key}><span>{key}</span><strong>{value}</strong></div>)}</div></div>}
           <div className="illustrative-note"><Icon name="shield" size={14} />Only authorized administrators can view these personal and document details. Security tokens and secrets are excluded.</div>
         </Panel>
