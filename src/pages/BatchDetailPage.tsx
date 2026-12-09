@@ -116,8 +116,8 @@ export function BatchDetailPage({ data, open, batchId }: { data: OperationsState
     <div className="batch-detail-grid">
       <div className="batch-detail-main">
         <Panel>
-          <PanelHeading title="Orders in this batch" detail="All children publish together. Each order keeps its own status, assignment, milestones, OTP and proof." />
-          <div className="table-scroll"><table className="data-table batch-order-table"><thead><tr><th>#</th><th>Order</th><th>Status</th><th>Batch state</th><th>OTP</th><th>Pincodes</th><th>Window</th><th aria-label="Actions" /></tr></thead><tbody>
+          <PanelHeading title="Orders in this batch" detail="All children publish together. Each order keeps its own status, assignment, milestones, drop-off code and proof." />
+          <div className="table-scroll"><table className="data-table batch-order-table"><thead><tr><th>#</th><th>Order</th><th>Status</th><th>Batch state</th><th>Drop-off code</th><th>Pincodes</th><th>Window</th><th aria-label="Actions" /></tr></thead><tbody>
             {orders.map((order, index) => {
               const assignment = order.assignmentId ? data.assignments.find((item) => item.id === order.assignmentId && item.status === 'Active') : undefined
               const childState = batchChildState(batch, order)
@@ -127,7 +127,7 @@ export function BatchDetailPage({ data, open, batchId }: { data: OperationsState
                 <td><button className="record-id" onClick={() => open(`/admin/deliveries/${order.id}`)}>{order.id}</button><small className="cell-subtext">{order.pickup} <Icon name="arrow" size={12} /> {order.drop}</small></td>
                 <td><StatusBadge status={order.status} />{order.cancelledByPartner && <small className="cell-subtext">Partner cancelled</small>}</td>
                 <td><StatusBadge status={childState} />{order.publicationStatus && <small className={`publish-state publish-${order.publicationStatus.toLowerCase().replace(/\s+/g, '-')}`}>{order.publicationStatus}</small>}</td>
-                <td>{assignment?.dropOtp ? <span className="batch-otp-issued"><Icon name="shield" size={13} />Issued</span> : <span className="muted-text">—</span>}</td>
+                <td>{assignment ? (assignment.dropOtp ? <span className="batch-otp-issued" title="Legacy admin-issued code"><Icon name="shield" size={13} />Legacy</span> : <span className="muted-text">Buyer-provided</span>) : <span className="muted-text">—</span>}</td>
                 <td><small>{order.pickupPincode || '—'} → {order.dropPincode || '—'}</small></td>
                 <td>{formatDate(order.scheduledStart, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td>
                 <td>{canRemove ? <Button size="small" variant="quiet" onClick={() => setRemoveTarget(order.id)}>Remove</Button> : <span className="muted-text">—</span>}</td>
