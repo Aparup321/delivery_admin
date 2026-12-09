@@ -29,6 +29,7 @@ interface Props {
   statusFromUrl?: string
   initialSearch?: string
   dateFromUrl?: string
+  endDateFromUrl?: string
   scopeFromUrl?: string
 }
 
@@ -38,6 +39,11 @@ function parseActivityDate(value: string | undefined) {
 
 function parseActivityScope(value: string | undefined): ActivityScope | '' {
   return value === 'created' || value === 'completed' ? value : ''
+}
+
+function activityRangeLabel(start: string, end: string) {
+  if (!end || end === start) return formatDate(`${start}T12:00:00`, { month: 'long', day: 'numeric', year: 'numeric' })
+  return `${formatDate(`${start}T12:00:00`, { month: 'short', day: 'numeric' })} – ${formatDate(`${end}T12:00:00`, { month: 'short', day: 'numeric', year: 'numeric' })}`
 }
 
 function localInputValue(date: Date) {
@@ -572,13 +578,14 @@ function partnerFor(data: OperationsState, delivery: Delivery) {
   return assignment ? data.partners.find((partner) => partner.id === assignment.partnerId) : undefined
 }
 
-export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', dateFromUrl, scopeFromUrl }: Props) {
+export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', dateFromUrl, endDateFromUrl, scopeFromUrl }: Props) {
   const { frame, dispatch } = useOperations()
   const live = useLiveDeliveries(frame.data.partnerApp, hasFirebaseAdminSession())
   const [search, setSearch] = useState(initialSearch)
   const [status, setStatus] = useState(statusFilters.includes(statusFromUrl ?? '') ? statusFromUrl! : 'All')
   const initialActivityScope = parseActivityScope(scopeFromUrl)
   const [activityDate, setActivityDate] = useState(initialActivityScope ? parseActivityDate(dateFromUrl) : '')
+  const [activityEnd, setActivityEnd] = useState(initialActivityScope ? parseActivityDate(endDateFromUrl) : '')
   const [activityScope, setActivityScope] = useState<ActivityScope | ''>(initialActivityScope)
   const [pickup, setPickup] = useState('All')
   const [drop, setDrop] = useState('All')
@@ -609,6 +616,8 @@ export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', 
     const activityDay = !activityDate || !activityScope
       ? ''
       : localDateKey(activityScope === 'completed' ? delivery.milestones[5]?.completedAt : delivery.createdAt)
+    const activityEndDate = activityEnd || activityDate
+    const inActivityRange = !activityDate || !activityScope || (activityDay >= activityDate && activityDay <= activityEndDate)
     return (!query || text.includes(query))
       && (status === 'All' || delivery.status === status)
       && (pickup === 'All' || delivery.pickup === pickup)
@@ -617,7 +626,7 @@ export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', 
       && (vehicle === 'All' || delivery.vehicleRequirement === vehicle)
       && (packageSize === 'All' || delivery.packageSize === packageSize)
       && (!scheduledDate || date === scheduledDate)
-      && (!activityDate || !activityScope || activityDay === activityDate)
+      && inActivityRange
       && (assignmentState === 'All' || (assignmentState === 'Assigned' ? Boolean(delivery.assignmentId && delivery.status !== 'Cancelled') : !delivery.assignmentId))
   }).sort((a, b) => {
     if (sortKey === 'priority') {
@@ -630,7 +639,7 @@ export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', 
     const right = sortKey === 'createdAt' ? b.createdAt : sortKey === 'scheduledStart' ? b.scheduledStart : sortKey === 'id' ? b.id : sortKey === 'status' ? b.status : b.pickup
     const comparison = left.localeCompare(right)
     return ascending ? comparison : -comparison
-  }), [data, search, status, pickup, drop, partner, vehicle, packageSize, scheduledDate, activityDate, activityScope, assignmentState, sortKey, ascending])
+  }), [data, search, status, pickup, drop, partner, vehicle, packageSize, scheduledDate, activityDate, activityEnd, activityScope, assignmentState, sortKey, ascending])
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize))
   const visible = filtered.slice((page - 1) * pageSize, page * pageSize)
@@ -644,8 +653,9 @@ export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', 
     const nextScope = parseActivityScope(scopeFromUrl)
     setActivityScope(nextScope)
     setActivityDate(nextScope ? parseActivityDate(dateFromUrl) : '')
+    setActivityEnd(nextScope ? parseActivityDate(endDateFromUrl) : '')
     setPage(1)
-  }, [dateFromUrl, scopeFromUrl])
+  }, [dateFromUrl, endDateFromUrl, scopeFromUrl])
 
   function resetFilters() {
     setSearch(''); setStatus('All'); setPickup('All'); setDrop('All'); setPartner('All'); setVehicle('All'); setPackageSize('All'); setScheduledDate(''); setAssignmentState('All'); clearActivityFilter()
@@ -653,12 +663,14 @@ export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', 
 
   function clearActivityFilter() {
     setActivityDate('')
+    setActivityEnd('')
     setActivityScope('')
     setPage(1)
     // Remove the chart-origin query too, otherwise a reload would restore the
     // filter the operator just cleared.
     const url = new URL(window.location.href)
     url.searchParams.delete('date')
+    url.searchParams.delete('to')
     url.searchParams.delete('scope')
     window.history.replaceState({}, '', `${url.pathname}${url.search}`)
   }
@@ -694,7 +706,7 @@ export function DeliveriesPage({ data, open, statusFromUrl, initialSearch = '', 
         <Button size="small" variant="quiet" onClick={resetFilters}><Icon name="refresh" size={14} />Reset</Button>
       </div>
 
-      {activityDate && activityScope && <div className="selection-banner"><span>{activityScope === 'completed' ? 'Completed' : 'Created'} on {formatDate(`${activityDate}T12:00:00`, { month: 'long', day: 'numeric', year: 'numeric' })}</span><button onClick={clearActivityFilter}>Clear chart filter</button><small>Opened from Delivery activity</small></div>}
+      {activityDate && activityScope && <div className="selection-banner"><span>{activityScope === 'completed' ? 'Completed' : 'Created'} · {activityRangeLabel(activityDate, activityEnd)}</span><button onClick={clearActivityFilter}>Clear chart filter</button><small>Opened from Delivery activity</small></div>}
 
       {selected.length > 0 && <div className="selection-banner"><span>{selected.length} selected</span><button onClick={() => setSelected([])}>Clear selection</button><small>Bulk assignment opens the first eligible delivery selected.</small></div>}
       <div className="table-scroll">

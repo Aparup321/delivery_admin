@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { activityWindow, buildActivityBuckets, type ActivityRange, type ActivityWindow } from '../domain/activity'
 import { userCan, userHasSection } from '../domain/admin'
 import type { Delivery, OperationsState } from '../domain/model'
 import { buildKycQueue } from '../domain/kyc'
@@ -41,20 +42,55 @@ function auditPath(event: OperationsState['auditLogs'][number]) {
   return '/admin/audit-logs'
 }
 
-function activityByDay(data: OperationsState) {
-  return Array.from({ length: 7 }, (_, index) => {
-    const date = new Date()
-    date.setHours(0, 0, 0, 0)
-    date.setDate(date.getDate() - (6 - index))
-    const next = new Date(date)
-    next.setDate(next.getDate() + 1)
-    const created = data.deliveries.filter((delivery) => {
-      const time = new Date(delivery.createdAt).getTime()
-      return time >= date.getTime() && time < next.getTime()
-    }).length
-    const completed = data.deliveries.filter((delivery) => delivery.status === 'Completed' && delivery.milestones[5]?.completedAt && new Date(delivery.milestones[5].completedAt).getTime() >= date.getTime() && new Date(delivery.milestones[5].completedAt).getTime() < next.getTime()).length
-    return { date: localDateKey(date), label: new Intl.DateTimeFormat(undefined, { weekday: 'short' }).format(date), created, completed }
-  })
+type ActivityScope = 'created' | 'completed'
+type StatusRange = 'all' | ActivityRange
+
+const activityRangeDetail: Record<ActivityRange, string> = {
+  week: 'last 7 days',
+  month: 'last 30 days',
+  year: 'last 12 months',
+}
+
+const activityRangeLabel: Record<ActivityRange, string> = {
+  week: 'Week',
+  month: 'Month',
+  year: 'Year',
+}
+
+const activityRanges: ActivityRange[] = ['week', 'month', 'year']
+
+const statusRangeLabel: Record<StatusRange, string> = {
+  all: 'All',
+  week: 'Week',
+  month: 'Month',
+  year: 'Year',
+}
+
+const statusRanges: StatusRange[] = ['all', 'week', 'month', 'year']
+
+function RangeToggle<T extends string>({ label, value, options, labels, onChange }: { label: string; value: T; options: readonly T[]; labels: Record<T, string>; onChange: (value: T) => void }) {
+  return <span className="range-toggle" role="group" aria-label={label}>
+    {options.map((option) => <button key={option} type="button" className={value === option ? 'active' : ''} aria-pressed={value === option} onClick={() => onChange(option)}>{labels[option]}</button>)}
+  </span>
+}
+
+function activityBucketPath(start: string, end: string, scope: ActivityScope) {
+  const params = new URLSearchParams({ date: start, scope })
+  if (end !== start) params.set('to', end)
+  return `/admin/deliveries?${params.toString()}`
+}
+
+/** Delivery list link that keeps the status card's period filter. */
+function statusListPath(status: string | null, window: ActivityWindow | null) {
+  const params = new URLSearchParams()
+  if (status) params.set('status', status)
+  if (window) {
+    params.set('date', window.start)
+    params.set('to', window.end)
+    params.set('scope', 'created')
+  }
+  const query = params.toString()
+  return query ? `/admin/deliveries?${query}` : '/admin/deliveries'
 }
 
 /** Recharts animates in SVG, so the CSS reduced-motion rule alone is not enough. */
@@ -75,13 +111,23 @@ export function OverviewPage({ data, open }: Props) {
   const reducedMotion = useReducedMotion()
   const [activeStatus, setActiveStatus] = useState<string | null>(null)
   const [visibleSeries, setVisibleSeries] = useState({ created: true, completed: true })
+  const [activityRange, setActivityRange] = useState<ActivityRange>('week')
+  const [statusRange, setStatusRange] = useState<StatusRange>('all')
   const live = useLiveDeliveries(frame.data.partnerApp, hasFirebaseAdminSession())
   const liveDelivery = useMemo(
     () => live.deliveries.find((delivery) => LIVE_ACTIVE_STATUSES.includes(delivery.nativeStatus)) ?? null,
     [live.deliveries],
   )
-  const counts = useMemo(() => deliveryStatusCounts(data.deliveries), [data.deliveries])
-  const bars = useMemo(() => activityByDay(data), [data.deliveries])
+  const statusWindow = useMemo(() => statusRange === 'all' ? null : activityWindow(statusRange), [statusRange])
+  const statusDeliveries = useMemo(() => {
+    if (!statusWindow) return data.deliveries
+    return data.deliveries.filter((delivery) => {
+      const day = localDateKey(delivery.createdAt)
+      return day >= statusWindow.start && day <= statusWindow.end
+    })
+  }, [data.deliveries, statusWindow])
+  const counts = useMemo(() => deliveryStatusCounts(statusDeliveries), [statusDeliveries])
+  const bars = useMemo(() => buildActivityBuckets(data.deliveries, activityRange), [data.deliveries, activityRange])
   const available = data.partners.filter((partner) => partner.availability === 'Available').length
   const active = data.partners.filter((partner) => partner.availability === 'Available' || partner.availability === 'On Delivery').length
   const pending = data.deliveries.filter((delivery) => delivery.status === 'Pending').length
@@ -156,11 +202,14 @@ export function OverviewPage({ data, open }: Props) {
       updatedAt: delivery.createdAt,
     }
   }, [liveDelivery, data.deliveries])
-  const total = data.deliveries.length || 1
+  const total = statusDeliveries.length || 1
   const pieData = counts
     .filter((item) => item.count > 0)
     .map((item) => ({ ...item, value: item.count, percent: Math.round(item.count / total * 100), color: statusColors[item.status] }))
   const activeEntry = activeStatus ? counts.find((item) => item.status === activeStatus) ?? null : null
+  const statusDetail = statusRange === 'all'
+    ? `${data.deliveries.length} delivery records`
+    : `${statusDeliveries.length} of ${data.deliveries.length} records · ${activityRangeDetail[statusRange]}`
   const scheduledCreated = bars.reduce((sum, item) => sum + item.created, 0)
   const scheduledCompleted = bars.reduce((sum, item) => sum + item.completed, 0)
   const metrics = [
@@ -180,7 +229,14 @@ export function OverviewPage({ data, open }: Props) {
 
     <div className="overview-columns">
       <Panel className="status-overview">
-        <PanelHeading title="Delivery status" detail={`${data.deliveries.length} delivery records`} action={<button className="text-link" onClick={() => open('/admin/deliveries')}>View deliveries <Icon name="arrow" size={14} /></button>} />
+        <PanelHeading
+          title="Delivery status"
+          detail={statusDetail}
+          action={<span className="analytics-heading-actions">
+            <RangeToggle label="Delivery status period" value={statusRange} options={statusRanges} labels={statusRangeLabel} onChange={setStatusRange} />
+            <button className="text-link" onClick={() => open(statusListPath(null, statusWindow))}>View deliveries <Icon name="arrow" size={14} /></button>
+          </span>}
+        />
         <div className="status-summary">
           <div className="status-chart-wrap">
             <ResponsiveContainer width="100%" height="100%">
@@ -212,14 +268,14 @@ export function OverviewPage({ data, open }: Props) {
                   onMouseLeave={() => setActiveStatus(null)}
                   onClick={(entry) => {
                     const status = (entry as { status?: string } | undefined)?.status
-                    if (status) open(`/admin/deliveries?status=${encodeURIComponent(status)}`)
+                    if (status) open(statusListPath(status, statusWindow))
                   }}
                 >
                   {pieData.map((item) => <Cell key={item.status} fill={item.color} opacity={activeStatus && activeStatus !== item.status ? .3 : 1} />)}
                 </Pie>
               </PieChart>
             </ResponsiveContainer>
-            <div className="status-donut-center"><strong>{activeEntry?.count ?? data.deliveries.length}</strong><span>{activeEntry?.status ?? 'deliveries'}</span></div>
+            <div className="status-donut-center"><strong>{activeEntry?.count ?? statusDeliveries.length}</strong><span>{activeEntry?.status ?? 'deliveries'}</span></div>
           </div>
           <div className="status-legend">{counts.map((item) => <button
             type="button"
@@ -229,13 +285,20 @@ export function OverviewPage({ data, open }: Props) {
             onMouseLeave={() => setActiveStatus(null)}
             onFocus={() => setActiveStatus(item.status)}
             onBlur={() => setActiveStatus(null)}
-            onClick={() => open(`/admin/deliveries?status=${encodeURIComponent(item.status)}`)}
+            onClick={() => open(statusListPath(item.status, statusWindow))}
           ><span><i style={{ backgroundColor: statusColors[item.status] }} />{item.status}</span><strong>{item.count}<small>{Math.round(item.count / total * 100)}%</small></strong></button>)}</div>
         </div>
       </Panel>
 
       <Panel className="activity-panel">
-        <PanelHeading title="Delivery activity" detail="Created and completed · last 7 days" action={<button className="text-link" onClick={() => open('/admin/deliveries')}>View deliveries <Icon name="arrow" size={14} /></button>} />
+        <PanelHeading
+          title="Delivery activity"
+          detail={`Created and completed · ${activityRangeDetail[activityRange]}`}
+          action={<span className="analytics-heading-actions">
+            <RangeToggle label="Delivery activity period" value={activityRange} options={activityRanges} labels={activityRangeLabel} onChange={setActivityRange} />
+            <button className="text-link" onClick={() => open('/admin/deliveries')}>View deliveries <Icon name="arrow" size={14} /></button>
+          </span>}
+        />
         <div className="activity-chart-recharts">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={bars} margin={{ top: 8, right: 10, left: 0, bottom: 0 }} barGap={3} barCategoryGap="26%" accessibilityLayer>
@@ -247,23 +310,27 @@ export function OverviewPage({ data, open }: Props) {
                 contentStyle={{ borderRadius: 10, border: '1px solid #e8e3f0', boxShadow: '0 12px 30px rgba(25,21,43,.12)', fontSize: 11, padding: '8px 10px' }}
                 itemStyle={{ fontSize: 10, fontWeight: 600 }}
                 labelStyle={{ color: '#6b6573', fontSize: 9, marginBottom: 4 }}
+                labelFormatter={(label, payload) => {
+                  const bucket = payload?.[0]?.payload as { fullLabel?: string } | undefined
+                  return bucket?.fullLabel ?? label
+                }}
                 formatter={(value, name) => [`${value} deliver${value === 1 ? 'y' : 'ies'}`, name === 'created' ? 'Created' : 'Completed']}
               />
-              {visibleSeries.created && <Bar dataKey="created" name="created" fill="#8d6bce" radius={[5, 5, 0, 0]} maxBarSize={16} isAnimationActive={!reducedMotion} animationDuration={650} animationEasing="ease-out" activeBar={{ fill: '#6f3fd8', opacity: .86 }} cursor="pointer" onClick={(entry) => { const point = entry.payload as { date?: string; created?: number } | undefined; if (point?.date && point.created) open(`/admin/deliveries?date=${point.date}&scope=created`) }} />}
-              {visibleSeries.completed && <Bar dataKey="completed" name="completed" fill="#62a982" radius={[5, 5, 0, 0]} maxBarSize={16} isAnimationActive={!reducedMotion} animationDuration={650} animationEasing="ease-out" activeBar={{ fill: '#4f9e75', opacity: .86 }} cursor="pointer" onClick={(entry) => { const point = entry.payload as { date?: string; completed?: number } | undefined; if (point?.date && point.completed) open(`/admin/deliveries?date=${point.date}&scope=completed`) }} />}
+              {visibleSeries.created && <Bar dataKey="created" name="created" fill="#8d6bce" radius={[5, 5, 0, 0]} maxBarSize={16} isAnimationActive={!reducedMotion} animationDuration={650} animationEasing="ease-out" activeBar={{ fill: '#6f3fd8', opacity: .86 }} cursor="pointer" onClick={(entry) => { const point = entry.payload as { start?: string; end?: string; created?: number } | undefined; if (point?.start && point.end && point.created) open(activityBucketPath(point.start, point.end, 'created')) }} />}
+              {visibleSeries.completed && <Bar dataKey="completed" name="completed" fill="#62a982" radius={[5, 5, 0, 0]} maxBarSize={16} isAnimationActive={!reducedMotion} animationDuration={650} animationEasing="ease-out" activeBar={{ fill: '#4f9e75', opacity: .86 }} cursor="pointer" onClick={(entry) => { const point = entry.payload as { start?: string; end?: string; completed?: number } | undefined; if (point?.start && point.end && point.completed) open(activityBucketPath(point.start, point.end, 'completed')) }} />}
             </BarChart>
           </ResponsiveContainer>
         </div>
         <div className="chart-legend-inline">
           <button type="button" className={`chart-series-toggle ${visibleSeries.created ? 'active' : ''}`} aria-pressed={visibleSeries.created} onClick={() => setVisibleSeries((current) => ({ ...current, created: !current.created }))}><i className="legend-purple" />Created <b>{scheduledCreated}</b></button>
           <button type="button" className={`chart-series-toggle ${visibleSeries.completed ? 'active' : ''}`} aria-pressed={visibleSeries.completed} onClick={() => setVisibleSeries((current) => ({ ...current, completed: !current.completed }))}><i className="legend-green" />Completed <b>{scheduledCompleted}</b></button>
-          <span className="demo-caption">Click a bar for that day’s deliveries · legend toggles series</span>
+          <span className="demo-caption">Click a bar for that period’s deliveries · legend toggles series</span>
         </div>
-        <div className="chart-day-actions" aria-label="Open delivery activity by day">
-          {bars.filter((day) => day.created > 0 || day.completed > 0).flatMap((day) => {
+        <div className="chart-day-actions" aria-label="Open delivery activity by period">
+          {bars.filter((bucket) => bucket.created > 0 || bucket.completed > 0).flatMap((bucket) => {
             const actions = []
-            if (day.created > 0) actions.push(<button key={`${day.date}-created`} type="button" onClick={() => open(`/admin/deliveries?date=${day.date}&scope=created`)}>Created · {day.label}<small>{day.created}</small></button>)
-            if (day.completed > 0) actions.push(<button key={`${day.date}-completed`} type="button" onClick={() => open(`/admin/deliveries?date=${day.date}&scope=completed`)}>Completed · {day.label}<small>{day.completed}</small></button>)
+            if (bucket.created > 0) actions.push(<button key={`${bucket.start}-created`} type="button" title={bucket.fullLabel} aria-label={`Created · ${bucket.fullLabel} · ${bucket.created} deliver${bucket.created === 1 ? 'y' : 'ies'}`} onClick={() => open(activityBucketPath(bucket.start, bucket.end, 'created'))}>Created · {bucket.chipLabel}<small>{bucket.created}</small></button>)
+            if (bucket.completed > 0) actions.push(<button key={`${bucket.start}-completed`} type="button" title={bucket.fullLabel} aria-label={`Completed · ${bucket.fullLabel} · ${bucket.completed} deliver${bucket.completed === 1 ? 'y' : 'ies'}`} onClick={() => open(activityBucketPath(bucket.start, bucket.end, 'completed'))}>Completed · {bucket.chipLabel}<small>{bucket.completed}</small></button>)
             return actions
           })}
         </div>

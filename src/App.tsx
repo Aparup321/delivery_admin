@@ -308,7 +308,7 @@ function AdminWorkspace({ session, onSignedOut }: { session: AdminSession; onSig
         {accessDenied && <div className="route-not-found"><Icon name="lock" size={22} /><h2>Administrator access required</h2><p>Your account does not have access to this section. Ask a main administrator to update your sections and actions.</p><Button variant="primary" onClick={() => open('/admin')}>Back to overview</Button></div>}
         {!accessDenied && <Suspense fallback={<RouteLoading />}>
           <>{routePath === '/admin' && <OverviewPage data={frame.data} open={open} />}
-          {routePath === '/admin/deliveries' && <DeliveriesPage data={frame.data} open={open} statusFromUrl={query.get('status') ?? undefined} initialSearch={query.get('q') ?? ''} dateFromUrl={query.get('date') ?? undefined} scopeFromUrl={query.get('scope') ?? undefined} />}
+          {routePath === '/admin/deliveries' && <DeliveriesPage data={frame.data} open={open} statusFromUrl={query.get('status') ?? undefined} initialSearch={query.get('q') ?? ''} dateFromUrl={query.get('date') ?? undefined} endDateFromUrl={query.get('to') ?? undefined} scopeFromUrl={query.get('scope') ?? undefined} />}
           {routePath === '/admin/batches' && <BatchesPage data={frame.data} open={open} />}
           {isBatchComposer && <BatchComposerPage data={frame.data} open={open} initialOrderIds={batchOrderIds} />}
           {isBatchDetail && selectedBatch && <BatchDetailPage data={frame.data} open={open} batchId={selectedBatchId} />}
