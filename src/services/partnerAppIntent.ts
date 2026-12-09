@@ -47,6 +47,29 @@ export type PartnerAppWriteIntent =
     at: string
   }
   | {
+    kind: 'partner-details'
+    targetType: 'Partner'
+    targetId: string
+    partnerAppUid: string
+    adminPartnerId: string
+    fullName: string
+    phone: string
+    email: string
+    addressLine: string
+    city: string
+    pincode: string
+    vehicleType: string
+    serviceAreas: string[]
+    upiId: string | null
+    vehicleModel: string
+    vehicleColour: string
+    vehicleRegistrationNumber: string
+    vehicleLicenceNumber: string
+    reason: string
+    updatedBy: string
+    at: string
+  }
+  | {
     kind: 'delivery-assignment'
     targetType: 'Delivery'
     targetId: string
@@ -247,6 +270,68 @@ export function buildPartnerAppWriteIntent(data: OperationsState, log: AuditLogE
       decision: log.eventType === 'Application approved' ? 'Approved' : 'Rejected',
       reason: application.decisionReason ?? log.reason,
       reviewedBy: log.operator,
+      at: log.timestamp,
+    }
+  }
+
+  if (log.eventType === 'Partner details updated') {
+    const partner = data.partners.find((item) => item.id === log.targetId)
+    if (!partner?.partnerAppUid) return null
+    // A newer profile edit supersedes this intent when shared activity is
+    // hydrated in one batch. Writing the latest values avoids a stale overwrite.
+    const latest = [...data.auditLogs].reverse().find((item) => item.eventType === 'Partner details updated' && item.targetId === log.targetId)
+    if (latest?.id !== log.id) return null
+    if (log.partnerDetails) {
+      const details = log.partnerDetails
+      const phoneDigits = (details.phone ?? '').replace(/\D/g, '')
+      return {
+        kind: 'partner-details',
+        targetType: 'Partner',
+        targetId: partner.id,
+        partnerAppUid: partner.partnerAppUid,
+        adminPartnerId: partner.id,
+        fullName: details.name.trim(),
+        phone: phoneDigits.length === 10 ? `+91${phoneDigits}` : (details.phone ?? '').trim(),
+        email: (details.email ?? '').trim(),
+        addressLine: (details.addressLine ?? '').trim(),
+        city: (details.city ?? '').trim(),
+        pincode: (details.pincode ?? '').trim(),
+        vehicleType: appVehicleType(details.vehicle),
+        serviceAreas: details.serviceAreas,
+        upiId: details.upiId ?? null,
+        vehicleModel: (details.vehicleModel ?? '').trim(),
+        vehicleColour: (details.vehicleColour ?? '').trim(),
+        vehicleRegistrationNumber: (details.vehicleRegistrationNumber ?? '').trim(),
+        vehicleLicenceNumber: (details.vehicleLicenceNumber ?? '').trim(),
+        reason: log.reason,
+        updatedBy: log.operator,
+        at: log.timestamp,
+      }
+    }
+    const record = data.partnerAppRecords.find((item) => item.id === partner.partnerAppUid)
+    if (!record) return null
+    const field = (...keys: string[]) => keys.map((key) => record.fields[key]).find((value) => value?.trim()) ?? ''
+    return {
+      kind: 'partner-details',
+      targetType: 'Partner',
+      targetId: partner.id,
+      partnerAppUid: partner.partnerAppUid,
+      adminPartnerId: partner.id,
+      fullName: record.name.trim() || field('fullName', 'name'),
+      phone: record.phone?.trim() || field('phone', 'phoneNumber'),
+      email: record.email?.trim() || field('email', 'emailAddress'),
+      addressLine: field('addressLine', 'address', 'fullAddress'),
+      city: field('city'),
+      pincode: field('pincode', 'postalCode'),
+      vehicleType: appVehicleType(record.vehicle ?? field('vehicleType', 'vehicle.type', 'type')),
+      serviceAreas: record.serviceAreas,
+      upiId: record.upiId?.trim() || field('upiId') || null,
+      vehicleModel: field('vehicleModel', 'vehicle.model', 'model'),
+      vehicleColour: field('vehicleColour', 'vehicle.color', 'vehicle.colour', 'colour', 'color'),
+      vehicleRegistrationNumber: field('vehicleRegistrationNumber', 'vehicle.registrationNumber', 'registrationNumber'),
+      vehicleLicenceNumber: field('vehicleLicenceNumber', 'vehicle.licenceNumber', 'licenceNumber', 'licenseNumber'),
+      reason: log.reason,
+      updatedBy: log.operator,
       at: log.timestamp,
     }
   }

@@ -36,6 +36,7 @@ export type OperationAction =
   | { type: 'offer.expire'; offerId: string }
   | { type: 'offer.expire-due'; now: number }
   | { type: 'partner.create'; partnerId: string; name: string; phone: string; email: string; vehicle: Partner['vehicle']; serviceAreas: string[]; registrationLast4: string; note: string; maxActiveOrders?: number }
+  | { type: 'partner.details'; partnerId: string; details: PartnerDetailsUpdate; reason: string }
   | { type: 'partner.restrict'; partnerId: string; status: 'Restricted' | 'Suspended'; reason: string; durationDays?: number }
   | { type: 'partner.restore'; partnerId: string; reason: string }
   | { type: 'partner.expire-suspensions'; now: number }
@@ -82,6 +83,7 @@ const permissionByAction: Partial<Record<OperationAction['type'], Permission>> =
   'offer.reject': 'assignment',
   'offer.expire': 'assignment',
   'partner.create': 'partner-management',
+  'partner.details': 'partner-management',
   'partner.restrict': 'partner-management',
   'partner.restore': 'partner-management',
   'partner.availability': 'partner-management',
@@ -718,6 +720,10 @@ function adminVehicleFor(value: string | null): Partner['vehicle'] {
   return 'Bike'
 }
 
+function appVehicleType(vehicle: Partner['vehicle']) {
+  return vehicle === 'On foot' ? 'foot' : vehicle.toLowerCase()
+}
+
 /**
  * A delivery_app account can submit onboarding before the Administrator has a
  * local application record. Building one from the synced record lets the
@@ -832,10 +838,11 @@ function rejectApplication(data: OperationsState, application: PartnerApplicatio
   return { message: `${application.id} rejected with a recorded reason.` }
 }
 
-function audit(data: OperationsState, eventType: AuditEventType, targetType: AuditLogEntry['targetType'], targetId: string, previousValue: string, newValue: string, reason: string, at: string) {
+function audit(data: OperationsState, eventType: AuditEventType, targetType: AuditLogEntry['targetType'], targetId: string, previousValue: string, newValue: string, reason: string, at: string, partnerDetails?: PartnerDetailsUpdate) {
   data.auditLogs.push({
     id: uid('EVT'), eventType, operator: data.user.name, operatorRole: data.user.role,
     targetType, targetId, previousValue, newValue, timestamp: at, reason: reason.trim() || 'No additional note',
+    ...(partnerDetails ? { partnerDetails } : {}),
   })
 }
 
@@ -1846,6 +1853,185 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
       audit(data, 'Partner created', 'Partner', partnerId, 'Not in the directory', `${partnerId} · ${name}`, note || `Partner record created by ${data.user.name} with mandatory documents missing.`, at)
       notify(data, 'Verification Required', 'New partner needs KYC verification', `${name} (${partnerId}) was added by ${data.user.name}. Mandatory documents are missing and the partner is offline.`, `/admin/partners/${partnerId}`, partnerId, at)
       return { message: `${name} created as ${partnerId}. The partner is offline until the mandatory documents are verified.` }
+    }
+    case 'partner.details': {
+      const partner = findPartner(data, action.partnerId)
+      const details = action.details
+      const name = details.name.trim().replace(/\s+/g, ' ')
+      requireValue(name, 'Partner name')
+      if (name.length > 80) throw new Error('Partner name must be 80 characters or fewer.')
+      if (!['Bike', 'Scooter', 'Van', 'Bicycle', 'On foot'].includes(details.vehicle)) throw new Error('Choose a valid vehicle type.')
+      if (partner.partnerAppUid && details.vehicle === 'Van') throw new Error('delivery_app supports Bike, Scooter, Bicycle, or On foot vehicles only.')
+
+      let phone: string | undefined
+      if (details.phone !== undefined) {
+        const digits = details.phone.replace(/\D/g, '')
+        if (partner.partnerAppUid) {
+          if (!/^[6-9]\d{9}$/.test(digits)) throw new Error('Enter the partner’s 10-digit Indian mobile number.')
+        } else if (digits.length < 7 || digits.length > 15) {
+          throw new Error('Enter a phone number with 7 to 15 digits.')
+        }
+        phone = digits
+      }
+
+      let email: string | undefined
+      if (details.email !== undefined) {
+        email = details.email.trim()
+        if (email.length > 160) throw new Error('Email address must be 160 characters or fewer.')
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address.')
+        if (partner.partnerAppUid && !email) throw new Error('A linked delivery_app partner needs a contact email.')
+      }
+
+      const serviceAreas = [...new Set(details.serviceAreas.map((area) => area.trim().replace(/\s+/g, ' ')).filter(Boolean))]
+      if (!serviceAreas.length) throw new Error('Add at least one service area.')
+      if (serviceAreas.length > 8) throw new Error('Add no more than 8 service areas.')
+      if (serviceAreas.some((area) => area.length > 40)) throw new Error('Each service area must be 40 characters or fewer.')
+
+      let registrationLast4: string | undefined
+      if (details.registrationLast4 !== undefined) {
+        const digits = details.registrationLast4.replace(/\D/g, '')
+        if (digits && digits.length !== 4) throw new Error('Enter the last four digits of the vehicle registration, or leave it blank.')
+        registrationLast4 = digits
+      }
+
+      const addressLine = (details.addressLine ?? '').trim()
+      const city = (details.city ?? '').trim()
+      const pincode = (details.pincode ?? '').trim()
+      const vehicleModel = (details.vehicleModel ?? '').trim()
+      const vehicleColour = (details.vehicleColour ?? '').trim()
+      const vehicleRegistrationNumber = (details.vehicleRegistrationNumber ?? '').trim().toUpperCase()
+      const vehicleLicenceNumber = (details.vehicleLicenceNumber ?? '').trim().toUpperCase()
+      if (addressLine.length > 300) throw new Error('Address must be 300 characters or fewer.')
+      if (city.length > 80) throw new Error('City must be 80 characters or fewer.')
+      if (pincode && !/^\d{6}$/.test(pincode)) throw new Error('Enter a valid 6-digit pincode, or leave it blank.')
+      if (vehicleModel.length > 120) throw new Error('Vehicle model must be 120 characters or fewer.')
+      if (vehicleColour.length > 60) throw new Error('Vehicle colour must be 60 characters or fewer.')
+      if (vehicleRegistrationNumber.length > 40) throw new Error('Vehicle registration number must be 40 characters or fewer.')
+      if (vehicleLicenceNumber.length > 60) throw new Error('Licence number must be 60 characters or fewer.')
+
+      const hasUpiUpdate = details.upiId !== undefined
+      const upiId = hasUpiUpdate ? (details.upiId ?? '').trim() || null : undefined
+      if (upiId && !/^[A-Za-z0-9._-]{2,64}@[A-Za-z]{2,32}$/.test(upiId)) throw new Error('Enter a valid UPI ID, for example name@bank.')
+
+      const reason = action.reason.trim()
+      if (reason.length < 4) throw new Error('Add a short reason for the profile change.')
+      if (reason.length > 240) throw new Error('The reason must be 240 characters or fewer.')
+
+      const record = partner.partnerAppUid
+        ? data.partnerAppRecords.find((item) => item.id === partner.partnerAppUid)
+        : undefined
+      const previousLiveFields = record ? { ...record.fields } : null
+      const changed: string[] = []
+      const markChanged = (label: string) => {
+        if (!changed.includes(label)) changed.push(label)
+      }
+
+      if (partner.name !== name) {
+        partner.name = name
+        markChanged('name')
+      }
+      if (phone !== undefined) {
+        const maskedPhone = maskPhoneNumber(phone)
+        const changedPhone = maskedPhone !== partner.maskedPhone || !record
+        partner.maskedPhone = maskedPhone
+        if (changedPhone) markChanged('phone')
+      }
+      if (email !== undefined) {
+        const maskedEmail = maskEmailAddress(email)
+        const changedEmail = maskedEmail !== partner.maskedEmail || !record
+        partner.maskedEmail = maskedEmail
+        if (changedEmail) markChanged('email')
+      }
+      if (partner.vehicle !== details.vehicle) {
+        partner.vehicle = details.vehicle
+        markChanged('vehicle')
+      }
+      const registrationForMask = details.vehicleRegistrationNumber !== undefined
+        ? vehicleRegistrationNumber.replace(/\D/g, '').slice(-4)
+        : registrationLast4
+      if (registrationForMask !== undefined) {
+        const masked = registrationForMask ? `WB-••-${registrationForMask}` : 'Not provided'
+        if (partner.maskedRegistration !== masked) {
+          partner.maskedRegistration = masked
+          markChanged('registration')
+        }
+      }
+      if (partner.serviceAreas.join('|') !== serviceAreas.join('|')) {
+        partner.serviceAreas = serviceAreas
+        markChanged('service areas')
+      }
+      if (upiId !== undefined && (partner.upiId ?? null) !== upiId) {
+        partner.upiId = upiId
+        markChanged('payout UPI')
+      }
+
+      if (record) {
+        const vehicleType = appVehicleType(details.vehicle)
+        record.name = name
+        record.fields.fullName = name
+        record.fields.name = name
+        if (phone !== undefined) record.fields.phone = `+91${phone}`
+        if (email !== undefined) record.fields.email = email
+        record.fields.vehicleType = vehicleType
+        record.fields.addressLine = addressLine
+        record.fields.city = city
+        record.fields.pincode = pincode
+        record.fields.vehicleModel = vehicleModel
+        record.fields.vehicleColour = vehicleColour
+        record.fields.vehicleRegistrationNumber = vehicleRegistrationNumber
+        record.fields.vehicleLicenceNumber = vehicleLicenceNumber
+        record.fields.serviceAreas = serviceAreas.join(', ')
+        if (hasUpiUpdate) record.fields.upiId = upiId ?? ''
+        record.fields.updatedAt = at
+        record.phone = phone !== undefined ? `+91${phone}` : record.phone
+        record.email = email !== undefined ? email : record.email
+        record.vehicle = vehicleType
+        record.serviceAreas = serviceAreas
+        if (hasUpiUpdate) record.upiId = upiId
+        record.updatedAt = at
+        if (previousLiveFields) {
+          const liveChanges: Array<[string, string]> = [
+            ['fullName', 'name'],
+            ['phone', 'phone'],
+            ['email', 'email'],
+            ['vehicleType', 'vehicle'],
+            ['addressLine', 'address'],
+            ['city', 'city'],
+            ['pincode', 'pincode'],
+            ['vehicleModel', 'vehicle model'],
+            ['vehicleColour', 'vehicle colour'],
+            ['vehicleRegistrationNumber', 'registration number'],
+            ['vehicleLicenceNumber', 'licence number'],
+            ['serviceAreas', 'service areas'],
+            ['upiId', 'payout UPI'],
+          ]
+          for (const [key, label] of liveChanges) {
+            if ((previousLiveFields[key] ?? '') !== (record.fields[key] ?? '')) markChanged(label)
+          }
+        }
+      }
+
+      if (!changed.length) throw new Error('Change at least one detail before saving.')
+
+      const fieldSummary = changed.join(', ')
+      partnerHistory(data, partner.id, 'Partner details updated', `${data.user.name} updated ${fieldSummary}. Reason: ${reason}`, null, at)
+      audit(data, 'Partner details updated', 'Partner', partner.id, 'Partner profile', fieldSummary, reason, at, {
+        name,
+        phone,
+        email,
+        vehicle: details.vehicle,
+        registrationLast4,
+        serviceAreas,
+        addressLine,
+        city,
+        pincode,
+        vehicleModel,
+        vehicleColour,
+        vehicleRegistrationNumber,
+        vehicleLicenceNumber,
+        upiId: hasUpiUpdate ? upiId ?? null : undefined,
+      })
+      return { message: `${name} details updated${record ? '. The delivery_app profile update is queued.' : '.'}` }
     }
     case 'partner.restrict': {
       const partner = findPartner(data, action.partnerId)

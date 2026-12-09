@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import type { DocumentStatus, OperationsState, Partner, PartnerAppRecord, PartnerDocument } from '../domain/model'
+import type { DocumentStatus, OperationsState, Partner, PartnerAppRecord, PartnerDetailsUpdate, PartnerDocument } from '../domain/model'
 import { getActiveAssignment, getPartnerEligibility, isDocumentCurrent, livePresenceState, liveServiceAreas } from '../domain/operations'
 import { DEFAULT_BATCH_CAPACITY, MAX_BATCH_ORDERS } from '../domain/batches'
 import {
@@ -374,9 +374,134 @@ function DocumentDialog({ document, onClose }: { document: PartnerDocument; onCl
   </Dialog>
 }
 
-interface ProfileProps extends DirectoryProps { partnerId: string; initialDocumentId?: string | null }
+interface ProfileProps extends DirectoryProps { partnerId: string; initialDocumentId?: string | null; initialEdit?: boolean }
 
-export function PartnerProfilePage({ data, open, partnerId, initialDocumentId }: ProfileProps) {
+const appVehicleOptions: Array<[Partner['vehicle'], string]> = [
+  ['Bike', 'Bike'],
+  ['Scooter', 'Scooter'],
+  ['Bicycle', 'Bicycle'],
+  ['On foot', 'On foot'],
+]
+
+const directoryVehicleOptions: Array<[Partner['vehicle'], string]> = [
+  ...appVehicleOptions,
+  ['Van', 'Van'],
+]
+
+function vehicleForAdmin(value: string | null | undefined): Partner['vehicle'] {
+  const normalized = (value ?? '').toLowerCase()
+  if (normalized.includes('van')) return 'Van'
+  if (normalized.includes('scooter')) return 'Scooter'
+  if (normalized.includes('bicycle') || normalized.includes('cycle')) return 'Bicycle'
+  if (normalized.includes('foot') || normalized.includes('walk')) return 'On foot'
+  return 'Bike'
+}
+
+function PartnerDetailsDialog({ partner, liveRecord, onClose }: { partner: Partner; liveRecord?: PartnerAppRecord; onClose: () => void }) {
+  const { dispatch } = useOperations()
+  const linked = Boolean(liveRecord)
+  const fields = liveRecord?.fields ?? {}
+  const liveField = (...keys: string[]) => keys.map((key) => fields[key]).find((value) => value?.trim()) ?? ''
+  const [name, setName] = useState(liveRecord?.name ?? partner.name)
+  const [phone, setPhone] = useState((liveRecord?.phone || liveField('phone', 'phoneNumber')).replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, ''))
+  const [email, setEmail] = useState(liveRecord?.email || liveField('email', 'emailAddress'))
+  const [vehicle, setVehicle] = useState<Partner['vehicle']>(() => {
+    const current = vehicleForAdmin(liveRecord?.vehicle ?? partner.vehicle)
+    return linked && current === 'Van' ? 'Bike' : current
+  })
+  const [registrationLast4, setRegistrationLast4] = useState('')
+  const [addressLine, setAddressLine] = useState(liveField('addressLine', 'address', 'fullAddress'))
+  const [city, setCity] = useState(liveField('city'))
+  const [pincode, setPincode] = useState(liveField('pincode', 'postalCode'))
+  const [vehicleModel, setVehicleModel] = useState(liveField('vehicleModel', 'vehicle.model', 'model'))
+  const [vehicleColour, setVehicleColour] = useState(liveField('vehicleColour', 'vehicle.color', 'vehicle.colour', 'colour', 'color'))
+  const [registrationNumber, setRegistrationNumber] = useState(liveField('vehicleRegistrationNumber', 'vehicle.registrationNumber', 'registrationNumber'))
+  const [licenceNumber, setLicenceNumber] = useState(liveField('vehicleLicenceNumber', 'vehicle.licenceNumber', 'licenceNumber', 'licenseNumber'))
+  const [serviceAreas, setServiceAreas] = useState(partner.serviceAreas.join(', '))
+  const [upiId, setUpiId] = useState(partner.upiId ?? liveRecord?.upiId ?? liveField('upiId'))
+  const [reason, setReason] = useState('')
+  const [error, setError] = useState('')
+  const vehicleOptions = linked ? appVehicleOptions : directoryVehicleOptions
+
+  if (partner.partnerAppUid && !liveRecord) {
+    return <Dialog title={`Edit details · ${partner.name}`} eyebrow="PARTNER DETAILS" onClose={onClose}>
+      <div className="dialog-form">
+        <p className="dialog-description">This partner is linked to delivery_app, but their live profile has not been synced in this console. Open the <strong>Partner app</strong> tab, refresh the records, then edit the published contact and vehicle details.</p>
+        <div className="dialog-actions"><Button onClick={onClose}>Close</Button></div>
+      </div>
+    </Dialog>
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setError('')
+    const trimmedName = name.trim().replace(/\s+/g, ' ')
+    if (!trimmedName) { setError('Enter the partner name.'); return }
+    if (trimmedName.length > 80) { setError('Partner name must be 80 characters or fewer.'); return }
+    const areas = [...new Set(serviceAreas.split(',').map((area) => area.trim().replace(/\s+/g, ' ')).filter(Boolean))]
+    if (!areas.length) { setError('Add at least one service area.'); return }
+    if (areas.length > 8) { setError('Add no more than 8 service areas.'); return }
+    if (areas.some((area) => area.length > 40)) { setError('Each service area must be 40 characters or fewer.'); return }
+    if (reason.trim().length < 4) { setError('Add a short reason for the profile change.'); return }
+    if (linked) {
+      if (!/^[6-9]\d{9}$/.test(phone)) { setError('Enter the partner’s 10-digit Indian mobile number.'); return }
+      if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError('Enter a valid contact email.'); return }
+      if (pincode.trim() && !/^\d{6}$/.test(pincode.trim())) { setError('Enter a valid 6-digit pincode, or leave it blank.'); return }
+      if (upiId.trim() && !/^[A-Za-z0-9._-]{2,64}@[A-Za-z]{2,32}$/.test(upiId.trim())) { setError('Enter a valid UPI ID, for example name@bank.'); return }
+    } else if (phone && (phone.length < 7 || phone.length > 15)) {
+      setError('Enter a phone number with 7 to 15 digits.'); return
+    }
+    const details: PartnerDetailsUpdate = {
+      name: trimmedName,
+      phone: linked ? phone : (phone || undefined),
+      email: linked ? email.trim() : (email.trim() || undefined),
+      vehicle,
+      registrationLast4: linked ? undefined : (registrationLast4 || undefined),
+      serviceAreas: areas,
+      addressLine: linked ? addressLine.trim() : undefined,
+      city: linked ? city.trim() : undefined,
+      pincode: linked ? pincode.trim() : undefined,
+      vehicleModel: linked ? vehicleModel.trim() : undefined,
+      vehicleColour: linked ? vehicleColour.trim() : undefined,
+      vehicleRegistrationNumber: linked ? registrationNumber.trim() : undefined,
+      vehicleLicenceNumber: linked ? licenceNumber.trim() : undefined,
+      upiId: linked ? (upiId.trim() || null) : undefined,
+    }
+    dispatch({ type: 'partner.details', partnerId: partner.id, details, reason: reason.trim() })
+    onClose()
+  }
+
+  return <Dialog title={`Edit details · ${partner.name}`} eyebrow="PARTNER DETAILS" wide onClose={onClose}>
+    <form className="dialog-form" onSubmit={submit}>
+      <p className="dialog-description">{linked
+        ? <>Saving updates the partner’s contact, address, and vehicle records in delivery_app. <strong>Firebase sign-in credentials cannot be changed from this console.</strong></>
+        : <>This partner is not linked to delivery_app. Changes are saved to the admin directory only.</>}</p>
+      <div className="form-grid two-columns">
+        <label className="field-label">Partner name<input value={name} maxLength={80} required onChange={(event) => setName(event.target.value)} /></label>
+        <label className="field-label">Contact phone<input inputMode="tel" value={phone} maxLength={linked ? 10 : 15} placeholder={linked ? '10-digit mobile number' : `${partner.maskedPhone} · leave blank to keep`} onChange={(event) => setPhone(event.target.value.replace(/\D/g, ''))} /></label>
+        <label className="field-label">Contact email<input type="email" value={email} maxLength={160} placeholder={linked ? 'name@example.com' : `${partner.maskedEmail} · leave blank to keep`} onChange={(event) => setEmail(event.target.value)} /></label>
+        <label className="field-label">Vehicle type<select value={vehicle} onChange={(event) => setVehicle(event.target.value as Partner['vehicle'])}>{vehicleOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        {linked ? <>
+          <label className="field-label">Address<input value={addressLine} maxLength={300} onChange={(event) => setAddressLine(event.target.value)} placeholder="Street, area, landmark" /></label>
+          <label className="field-label">City<input value={city} maxLength={80} onChange={(event) => setCity(event.target.value)} /></label>
+          <label className="field-label">Pincode<input inputMode="numeric" value={pincode} maxLength={6} onChange={(event) => setPincode(event.target.value.replace(/\D/g, ''))} placeholder="6-digit pincode" /></label>
+          <label className="field-label">Vehicle model<input value={vehicleModel} maxLength={120} onChange={(event) => setVehicleModel(event.target.value)} /></label>
+          <label className="field-label">Vehicle colour<input value={vehicleColour} maxLength={60} onChange={(event) => setVehicleColour(event.target.value)} /></label>
+          <label className="field-label">Registration number<input value={registrationNumber} maxLength={40} onChange={(event) => setRegistrationNumber(event.target.value)} placeholder="e.g. WB 01 AB 1234" /></label>
+          <label className="field-label">Licence number<input value={licenceNumber} maxLength={60} onChange={(event) => setLicenceNumber(event.target.value)} /></label>
+          <label className="field-label">Payout UPI<input value={upiId} maxLength={80} onChange={(event) => setUpiId(event.target.value)} placeholder="name@bank" /></label>
+        </> : <label className="field-label">Registration last 4 digits<input inputMode="numeric" value={registrationLast4} maxLength={4} placeholder={partner.maskedRegistration === 'Not provided' ? 'Optional' : `Current ${partner.maskedRegistration}`} onChange={(event) => setRegistrationLast4(event.target.value.replace(/\D/g, ''))} /></label>}
+        <label className="field-label">Service areas<input value={serviceAreas} maxLength={400} onChange={(event) => setServiceAreas(event.target.value)} placeholder="Rajarhat, New Town" /><small className="field-help">Comma-separated. Used for assignment eligibility.</small></label>
+      </div>
+      {linked && <p className="dialog-description"><strong>Sign-in note:</strong> the partner’s Firebase Auth phone or email account is separate from these contact details and must be updated in Firebase Authentication.</p>}
+      <label className="field-label">Reason for this change<textarea rows={3} maxLength={240} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Reference the support ticket or the correction requested" required /></label>
+      {error && <div className="soft-notice error-notice" role="alert"><Icon name="alert" size={15} /><span>{error}</span></div>}
+      <div className="dialog-actions"><Button type="button" onClick={onClose}>Cancel</Button><Button type="submit" variant="primary">Save details</Button></div>
+    </form>
+  </Dialog>
+}
+
+export function PartnerProfilePage({ data, open, partnerId, initialDocumentId, initialEdit = false }: ProfileProps) {
   const { frame, dispatch } = useOperations()
   const partner = data.partners.find((item) => item.id === partnerId)
   const liveRecord = partner?.partnerAppUid
@@ -385,12 +510,20 @@ export function PartnerProfilePage({ data, open, partnerId, initialDocumentId }:
   const liveFields = liveRecord?.fields ?? {}
   const liveValue = (...keys: string[]) => keys.map((key) => liveFields[key]).find((value) => value?.trim()) ?? null
   const [dialog, setDialog] = useState<'restrict' | 'suspend' | 'restore' | 'availability' | null>(null)
+  const [editOpen, setEditOpen] = useState(initialEdit)
   const [capacityOpen, setCapacityOpen] = useState(false)
   const [capacityValue, setCapacityValue] = useState('3')
   const [capacityReason, setCapacityReason] = useState('')
   const [documentId, setDocumentId] = useState<string | null>(initialDocumentId ?? null)
   const [documentFilter, setDocumentFilter] = useState('All')
   useEffect(() => setDocumentId(initialDocumentId ?? null), [initialDocumentId])
+  useEffect(() => { if (initialEdit) setEditOpen(true) }, [initialEdit])
+  function closeEdit() {
+    setEditOpen(false)
+    const url = new URL(window.location.href)
+    url.searchParams.delete('edit')
+    window.history.replaceState({}, '', `${url.pathname}${url.search}`)
+  }
   if (!partner) return <EmptyState title="Partner not found" detail="This partner record may have been removed from local data." action={<Button onClick={() => open('/admin/partners')}>Back to partner directory</Button>} />
 
   const docs = data.documents.filter((document) => document.partnerId === partner.id)
@@ -440,7 +573,7 @@ export function PartnerProfilePage({ data, open, partnerId, initialDocumentId }:
   return <div className="page-stack partner-profile-page">
     <Panel className="partner-profile-header">
       <div className="partner-profile-identity"><span className="profile-large-avatar">{initials(partner.name)}</span><div><div className="profile-name-line"><h2>{partner.name}</h2><StatusBadge status={partner.availability} /></div><p>{partner.id} <span>·</span> Registered {new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' }).format(new Date(partner.registeredAt))} {liveRecord ? <><span>·</span> Live Firebase record</> : <><span>·</span> Not synchronized</>}</p><div className="masked-contact"><span><Icon name="user" size={14} />{liveRecord?.phone ?? partner.maskedPhone}</span><span>{liveRecord?.email ?? partner.maskedEmail}</span></div></div></div>
-      <div className="partner-profile-actions"><Button size="small" onClick={() => open('/admin/partners')}><Icon name="arrow" size={14} className="icon-flip" />Directory</Button>{partner.availability === 'Restricted' || partner.availability === 'Suspended' ? <Button size="small" variant="primary" disabled={!canManage} onClick={() => setDialog('restore')}>Restore eligibility</Button> : <><Button size="small" disabled={!canManage || partner.availability === 'On Delivery' || (Boolean(liveRecord) && livePresence !== 'online')} title={Boolean(liveRecord) && livePresence !== 'online' ? 'The partner must be Online in delivery_app first' : undefined} onClick={() => setDialog('availability')}>{partner.availability === 'Offline' ? 'Set available' : 'Take offline'}</Button><Button size="small" variant="secondary" disabled={!canManage} onClick={() => setDialog('restrict')}>Restrict</Button><Button size="small" variant="quiet" disabled={!canManage} onClick={() => { setCapacityValue(String(partner.maxActiveOrders ?? DEFAULT_BATCH_CAPACITY)); setCapacityReason(''); setCapacityOpen(true) }}>Batch capacity</Button><Button size="small" variant="danger" disabled={!canManage} onClick={() => setDialog('suspend')}>Suspend</Button></>}</div>
+      <div className="partner-profile-actions"><Button size="small" onClick={() => open('/admin/partners')}><Icon name="arrow" size={14} className="icon-flip" />Directory</Button><Button size="small" disabled={!canManage} title={canManage ? 'Update contact, address, vehicle, and payout details' : 'Partner management access required'} onClick={() => setEditOpen(true)}><Icon name="edit" size={14} />Edit details</Button>{partner.availability === 'Restricted' || partner.availability === 'Suspended' ? <Button size="small" variant="primary" disabled={!canManage} onClick={() => setDialog('restore')}>Restore eligibility</Button> : <><Button size="small" disabled={!canManage || partner.availability === 'On Delivery' || (Boolean(liveRecord) && livePresence !== 'online')} title={Boolean(liveRecord) && livePresence !== 'online' ? 'The partner must be Online in delivery_app first' : undefined} onClick={() => setDialog('availability')}>{partner.availability === 'Offline' ? 'Set available' : 'Take offline'}</Button><Button size="small" variant="secondary" disabled={!canManage} onClick={() => setDialog('restrict')}>Restrict</Button><Button size="small" variant="quiet" disabled={!canManage} onClick={() => { setCapacityValue(String(partner.maxActiveOrders ?? DEFAULT_BATCH_CAPACITY)); setCapacityReason(''); setCapacityOpen(true) }}>Batch capacity</Button><Button size="small" variant="danger" disabled={!canManage} onClick={() => setDialog('suspend')}>Suspend</Button></>}</div>
     </Panel>
 
     {(partner.availability === 'Restricted' || partner.availability === 'Suspended') && <div className="exception-banner"><Icon name="shield" size={17} /><div><strong>Partner is {partner.availability.toLowerCase()} and ineligible for new assignments</strong><span>{partner.restrictedReason ?? partner.suspendedReason}{suspensionWindow ? ` · ${suspensionWindow}` : ''}{partner.needsOperationalReview && activeDelivery ? ` · Existing ${activeDelivery.id} assignment needs operational review.` : ''}</span></div></div>}
@@ -514,6 +647,7 @@ export function PartnerProfilePage({ data, open, partnerId, initialDocumentId }:
     {dialog === 'suspend' && <SuspendPartnerDialog partnerName={partner.name} detail="Suspension blocks new assignments and offers. Existing delivery assignment and history remain in place for an operations review, and eligibility returns automatically when the timeline ends." onCancel={() => setDialog(null)} onConfirm={(reason, durationDays) => { dispatch({ type: 'partner.restrict', partnerId: partner.id, status: 'Suspended', reason, durationDays }); setDialog(null) }} />}
     {dialog === 'restore' && <ConfirmDialog title={`Restore ${partner.name}?`} detail="Restoring removes the restriction/suspension. Document checks and any existing assignment still affect eligibility." reasonLabel="Restoration reason" confirmLabel="Restore partner" onCancel={() => setDialog(null)} onConfirm={(reason) => { dispatch({ type: 'partner.restore', partnerId: partner.id, reason }); setDialog(null) }} />}
     {dialog === 'availability' && <ConfirmDialog title={partner.availability === 'Offline' ? 'Set partner available?' : 'Take partner offline?'} detail="Availability changes are saved to the partner history. An active delivery cannot be marked available." reasonLabel="Operational note" confirmLabel={partner.availability === 'Offline' ? 'Set available' : 'Take offline'} onCancel={() => setDialog(null)} onConfirm={(reason) => { dispatch({ type: 'partner.availability', partnerId: partner.id, availability: partner.availability === 'Offline' ? 'Available' : 'Offline', reason }); setDialog(null) }} />}
+    {editOpen && <PartnerDetailsDialog key={`${partner.id}-${liveRecord?.updatedAt ?? 'local'}`} partner={partner} liveRecord={liveRecord} onClose={closeEdit} />}
     {capacityOpen && <Dialog title={`Batch capacity · ${partner.name}`} onClose={() => setCapacityOpen(false)}>
       <div className="dialog-form">
         <p className="dialog-description">Set the maximum number of orders that can be grouped into one batch for this partner. Orders are dispatched one at a time to preserve the existing Partner App single-active-order workflow.</p>

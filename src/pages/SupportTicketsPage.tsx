@@ -261,6 +261,7 @@ export function SupportTicketsPage({ data, open, ticketFromUrl }: { data: Operat
         {payoutAction !== 'rejected' && <div className="dialog-actions">
           <Button onClick={closeTicket}>Close</Button>
           {selectedPartner && <Button onClick={() => open(`/admin/partners/${selectedPartner.id}`)}><Icon name="partners" size={13} />Open partner</Button>}
+          {selectedPartner && <Button onClick={() => { closeTicket(); open(`/admin/partners/${selectedPartner.id}?edit=details`) }} disabled={!canManage} title={canManage ? 'Update the details the partner asked to correct' : 'Partner management access required'}><Icon name="edit" size={13} />Edit partner details</Button>}
           {isWithdrawalSupportTicket(selectedTicket)
             ? <>
               <Button variant="quiet" disabled={!canManage || !canWriteLive || busy} onClick={() => { void updatePayout(selectedTicket, 'processing') }}>Mark processing</Button>

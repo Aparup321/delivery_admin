@@ -8,7 +8,7 @@
  */
 
 import type { PartnerAppConfig } from '../domain/model.ts'
-import { fetchWithTimeout, isRecord, PartnerAppRequestError, partnerAppDocumentEndpoint } from './partnerApp.ts'
+import { fetchWithTimeout, isRecord, PartnerAppRequestError, partnerAppCollectionDocumentEndpoint } from './partnerApp.ts'
 import { resolvePartnerAppToken } from './firebaseAuth.ts'
 
 export type PartnerAppAccountStatus = 'pending' | 'active' | 'paused'
@@ -33,13 +33,15 @@ export function encodeValue(value: unknown): Record<string, unknown> {
   return { nullValue: null }
 }
 
-async function patchPartnerDocument(
+async function patchCollectionDocument(
   config: PartnerAppConfig,
   token: string,
+  collection: string,
   documentId: string,
   fields: Record<string, unknown>,
+  timeoutMessage: string,
 ): Promise<void> {
-  const url = new URL(partnerAppDocumentEndpoint(config, documentId))
+  const url = new URL(partnerAppCollectionDocumentEndpoint(config, collection, documentId))
   for (const field of Object.keys(fields)) url.searchParams.append('updateMask.fieldPaths', field)
 
   const headers: Record<string, string> = {
@@ -57,7 +59,7 @@ async function patchPartnerDocument(
       body: JSON.stringify({
         fields: Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, encodeValue(value)])),
       }),
-    }, 'delivery_app partner update timed out after 20 seconds.')
+    }, timeoutMessage)
   } catch (error) {
     throw new PartnerAppRequestError(
       `Could not reach delivery_app's Firestore document.${error instanceof Error ? ` (${error.message})` : ''}`,
@@ -84,6 +86,22 @@ async function patchPartnerDocument(
       url.toString(),
     )
   }
+}
+
+async function patchPartnerDocument(
+  config: PartnerAppConfig,
+  token: string,
+  documentId: string,
+  fields: Record<string, unknown>,
+): Promise<void> {
+  await patchCollectionDocument(
+    config,
+    token,
+    config.partnersCollection,
+    documentId,
+    fields,
+    'delivery_app partner update timed out after 20 seconds.',
+  )
 }
 
 export interface ApplicationDecisionWrite {
@@ -151,4 +169,70 @@ export async function writePartnerAccountStatus(write: AccountStatusWrite): Prom
       days: write.active ? null : write.suspensionDays ?? null,
     },
   })
+}
+
+export interface PartnerProfileWrite {
+  config: PartnerAppConfig
+  token: string
+  partnerAppUid: string
+  adminPartnerId: string
+  fullName: string
+  phone: string
+  email: string
+  addressLine: string
+  city: string
+  pincode: string
+  vehicleType: string
+  serviceAreas: string[]
+  upiId: string | null
+  at: string
+}
+
+/** Mirrors Administrator-edited profile details onto delivery_app's partner document. */
+export async function writePartnerProfile(write: PartnerProfileWrite): Promise<void> {
+  await patchPartnerDocument(write.config, write.token, write.partnerAppUid, {
+    fullName: write.fullName.trim(),
+    phone: write.phone.trim(),
+    email: write.email.trim(),
+    addressLine: write.addressLine.trim(),
+    city: write.city.trim(),
+    pincode: write.pincode.trim(),
+    vehicleType: write.vehicleType,
+    serviceAreas: write.serviceAreas,
+    upiId: write.upiId,
+    updatedAt: write.at,
+    adminPartnerId: write.adminPartnerId,
+  })
+}
+
+export interface PartnerVehicleWrite {
+  config: PartnerAppConfig
+  token: string
+  partnerAppUid: string
+  vehicleType: string
+  model: string
+  colour: string
+  registrationNumber: string
+  licenceNumber: string
+  at: string
+}
+
+/** Mirrors Administrator-edited vehicle details onto delivery_app's vehicles document. */
+export async function writePartnerVehicle(write: PartnerVehicleWrite): Promise<void> {
+  await patchCollectionDocument(
+    write.config,
+    write.token,
+    'vehicles',
+    write.partnerAppUid,
+    {
+      partnerId: write.partnerAppUid,
+      type: write.vehicleType,
+      model: write.model.trim(),
+      colour: write.colour.trim(),
+      registrationNumber: write.registrationNumber.trim(),
+      licenceNumber: write.licenceNumber.trim(),
+      updatedAt: write.at,
+    },
+    'delivery_app vehicle update timed out after 20 seconds.',
+  )
 }

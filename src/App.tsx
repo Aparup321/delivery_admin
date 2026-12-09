@@ -319,7 +319,7 @@ function AdminWorkspace({ session, onSignedOut }: { session: AdminSession; onSig
           {deliveryMatch && !selectedDelivery && <div className="route-not-found"><Icon name="alert" size={22} /><h2>Delivery not found</h2><p>The requested record is not available.</p><Button onClick={() => open('/admin/deliveries')}>Back to deliveries</Button></div>}
           {routePath === '/admin/partners' && <PartnersPage data={frame.data} open={open} viewFromUrl={partnersView ?? undefined} />}
           {routePath === '/admin/kyc' && <KycReviewPage data={frame.data} open={open} />}
-          {partnerMatch && <PartnerProfilePage data={frame.data} open={open} partnerId={selectedPartnerId} initialDocumentId={query.get('document')} />}
+          {partnerMatch && <PartnerProfilePage data={frame.data} open={open} partnerId={selectedPartnerId} initialDocumentId={query.get('document')} initialEdit={query.get('edit') === 'details'} />}
           {routePath === '/admin/notifications' && <NotificationsPage data={frame.data} open={open} />}
           {routePath === '/admin/support' && <SupportTicketsPage data={frame.data} open={open} ticketFromUrl={query.get('ticket') ?? undefined} />}
           {routePath === '/admin/audit-logs' && <AuditLogsPage data={frame.data} />}

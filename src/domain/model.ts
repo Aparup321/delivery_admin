@@ -481,6 +481,8 @@ export interface AuditLogEntry {
   newValue: string
   timestamp: string
   reason: string
+  /** Structured profile change used to publish the exact values to delivery_app. */
+  partnerDetails?: PartnerDetailsUpdate
 }
 
 export interface AdminUser {
