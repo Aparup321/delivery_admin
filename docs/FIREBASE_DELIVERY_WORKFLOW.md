@@ -89,9 +89,13 @@ do not claim zero-latency Admin updates while the REST fallback is enabled.
 - Unassigned jobs live in the shared workflow document. Assigning a partner
   publishes `deliveries/{deliveryId}`; reassignment uses an update mask that
   excludes `dropOtp`, so legacy codes and future buyer-code fields survive.
-- The Admin App does not issue delivery OTPs. It reads whether the buyer app has
-  written `buyerOtp` and labels the state as buyer code issued, legacy code, or
-  code not issued. It never displays plaintext buyer codes.
+- The Admin App never issues a login or delivery OTP. For the pilot it can
+  generate a four-digit buyer handover code (`buyerOtp`) from the delivery
+  detail **Generate buyer code** action and share it with the buyer
+  out-of-band; the buyer app can also supply the code. Generated codes are
+  visible to authorized operators with a copy action. The console labels the
+  state as buyer code issued, legacy code, or code not issued and hides
+  plaintext codes that came from the buyer app.
 - A partner rejection after acceptance is ignored by the Admin reconciler and
   recorded as an invalid transition. The Partner App rules still need to deny
   that write; the Admin client cannot enforce another client's rules.
