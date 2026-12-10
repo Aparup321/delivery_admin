@@ -1223,6 +1223,9 @@ test('assigning a linked partner builds a delivery offer write for delivery_app'
   expectSuccess(frame)
   const assignment = frame.data.assignments.find((item) => item.deliveryId === createdId)!
   assert.equal(assignment.dropOtp, null)
+  const assignedDelivery = frame.data.deliveries.find((item) => item.id === createdId)!
+  assert.match(assignedDelivery.buyerOtp ?? '', /^\d{4}$/)
+  assert.equal(assignedDelivery.buyerOtpSource, 'admin')
   const assignLog = frame.data.auditLogs.find((item) => item.eventType === 'Delivery assigned' && item.targetId === createdId)!
   const intent = buildPartnerAppWriteIntent(frame.data, assignLog)
   assert.equal(intent?.kind, 'delivery-assignment')
@@ -1230,6 +1233,7 @@ test('assigning a linked partner builds a delivery offer write for delivery_app'
     assert.equal(intent.partnerAppUid, 'live-assignee-uid')
     assert.equal(intent.deliveryId, createdId)
     assert.equal(intent.dropOtp, null)
+    assert.match(intent.buyerOtp ?? '', /^\d{4}$/)
     assert.equal(intent.category, 'Grocery')
     assert.equal(intent.itemCount, 3)
     assert.equal(intent.paymentMode, 'Prepaid')
@@ -2530,6 +2534,8 @@ test('batch creation publishes every child with the same batch contract', () => 
   assert.equal(second.status, 'Assigned')
   assert.ok(first.assignmentId)
   assert.ok(second.assignmentId)
+  assert.match(first.buyerOtp ?? '', /^\d{4}$/)
+  assert.match(second.buyerOtp ?? '', /^\d{4}$/)
   assert.ok(created.data.assignments.filter((item) => [first.id, second.id].includes(item.deliveryId)).every((item) => item.dropOtp === null))
   assert.equal(first.batchId, 'BAT-0001')
   assert.equal(second.batchId, 'BAT-0001')
@@ -3308,4 +3314,28 @@ test('a partner rejection after acceptance is ignored and the assignment is pres
   assert.equal(updated.assignmentId, delivery.assignmentId)
   assert.notEqual(updated.status, 'Unassigned')
   assert.ok(result.data.auditLogs.some((event) => event.eventType === 'Partner rejection ignored' && event.targetId === 'DLV-1048'))
+})
+
+test('the console can issue a buyer handover code without exposing an Admin OTP', () => {
+  const frame = identifyMainAdmin(frameWithDemo())
+  const delivery = frame.data.deliveries.find((item) => item.id === 'DLV-1048')!
+  delivery.publicationStatus = 'Published'
+  assert.equal(delivery.buyerOtp, undefined)
+  const issued = apply(frame, { type: 'delivery.generate-buyer-code', deliveryId: delivery.id })
+  expectSuccess(issued)
+  const updated = issued.data.deliveries.find((item) => item.id === delivery.id)!
+  assert.match(updated.buyerOtp ?? '', /^\d{4}$/)
+  assert.equal(updated.buyerOtpSource, 'admin')
+  const log = issued.data.auditLogs.find((event) => event.eventType === 'Buyer code generated' && event.targetId === delivery.id)!
+  assert.ok(log)
+  const intent = buildPartnerAppWriteIntent(issued.data, log)
+  assert.equal(intent?.kind, 'delivery-buyer-code')
+  if (intent?.kind === 'delivery-buyer-code') {
+    assert.equal(intent.buyerOtp, updated.buyerOtp)
+    assert.equal(intent.deliveryId, delivery.id)
+  }
+
+  const duplicate = apply(issued, { type: 'delivery.generate-buyer-code', deliveryId: delivery.id })
+  assert.equal(duplicate.feedback?.kind, 'error')
+  assert.match(duplicate.feedback?.message ?? '', /already.*issued/i)
 })

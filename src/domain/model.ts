@@ -58,6 +58,7 @@ export type AuditEventType =
   | 'Partner created'
   | 'Partner details updated'
   | 'Partner rejection ignored'
+  | 'Buyer code generated'
   | 'Partner restricted'
   | 'Partner suspended'
   | 'Partner suspension expired'
@@ -134,6 +135,10 @@ export interface Delivery {
   assignmentId: string | null
   /** Deadline for the currently published offer, mirrored from the partner app. */
   offerExpiresAt?: string | null
+  /** Four-digit handover code shared with the buyer; never an Admin OTP. */
+  buyerOtp?: string | null
+  /** Where the handover code originated. Admin-issued codes are shown to operators. */
+  buyerOtpSource?: 'admin' | 'buyer' | null
   /** True when the assigned partner cancelled after acceptance; the order can be reassigned. */
   cancelledByPartner?: boolean
   /** Latest cancellation reason from the console or partner app. */

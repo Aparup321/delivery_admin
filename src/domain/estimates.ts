@@ -42,3 +42,18 @@ export function estimateEtaMinutes(distanceKm: number): number {
 export function estimatePartnerEarnings(distanceKm: number): number {
   return Math.round((35 + distanceKm * 12) / 5) * 5
 }
+
+/**
+ * Four-digit handover code for the buyer. The pilot console issues this code so
+ * the Partner App can verify handover before a dedicated Buyer integration
+ * exists. It is never an Admin login or delivery OTP.
+ */
+export function createBuyerHandoverCode(): string {
+  const cryptoApi = globalThis.crypto
+  if (cryptoApi && typeof cryptoApi.getRandomValues === 'function') {
+    const values = new Uint32Array(1)
+    cryptoApi.getRandomValues(values)
+    return String(1000 + (values[0] % 9000))
+  }
+  return String(1000 + Math.floor(Math.random() * 9000))
+}

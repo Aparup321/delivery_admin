@@ -6,7 +6,7 @@ import { readPartnerAppToken } from '../services/partnerApp'
 import { fetchLiveDeliveriesCached } from '../services/liveDeliveries'
 import { hasFirebaseAdminSession } from '../services/firebaseAuth'
 import { activeQuotaMessage, blockQuotaUntilReset, clearQuotaBlock } from '../services/firestoreQuota'
-import { writeDeliveryAssignment, writeDeliveryBatchAssignment, writeDeliveryBatchCancellation, writeDeliveryBatchUnassign, writeDeliveryCancellation, writeDeliveryDetails, writeDeliveryUnassign } from '../services/deliveryWrite'
+import { writeDeliveryAssignment, writeDeliveryBatchAssignment, writeDeliveryBatchCancellation, writeDeliveryBatchUnassign, writeDeliveryBuyerCode, writeDeliveryCancellation, writeDeliveryDetails, writeDeliveryUnassign } from '../services/deliveryWrite'
 import { buildPartnerAppWriteIntent, type PartnerAppWriteIntent } from '../services/partnerAppIntent'
 import { writeApplicationDecision, writePartnerAccountStatus, writePartnerProfile, writePartnerVehicle } from '../services/partnerAppWrite'
 import { loadPartnerWriteQueue, savePartnerWriteQueue } from '../services/partnerWriteQueue'
@@ -427,6 +427,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
           collectAmount: intent.collectAmount,
           note: intent.note,
           dropOtp: intent.dropOtp,
+          buyerOtp: intent.buyerOtp,
           batchId: intent.batchId,
           batchSequence: intent.batchSequence,
           expiresAt: intent.expiresAt,
@@ -509,6 +510,14 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
           at: intent.at,
           children: intent.children,
         })
+      } else if (intent.kind === 'delivery-buyer-code') {
+        await writeDeliveryBuyerCode({
+          config,
+          token: readPartnerAppToken(),
+          deliveryId: intent.deliveryId,
+          buyerOtp: intent.buyerOtp,
+          at: intent.at,
+        })
       } else if (intent.kind === 'partner-details') {
         await writePartnerProfile({
           config,
@@ -573,9 +582,11 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
                     ? 'Unassigned offer withdrawn from the partner app.'
                     : intent.kind === 'delivery-batch-unassign'
                       ? 'Batch offers withdrawn from the partner app.'
-                      : intent.kind === 'partner-details'
-                        ? 'Partner details published to the partner app.'
-                        : `${intent.targetType === 'Application' ? intent.decision.toLowerCase() : intent.active ? 'reinstated' : 'suspended'} in delivery_app.`,
+                      : intent.kind === 'delivery-buyer-code'
+                        ? 'Buyer handover code published to the partner app.'
+                        : intent.kind === 'partner-details'
+                          ? 'Partner details published to the partner app.'
+                          : `${intent.targetType === 'Application' ? intent.decision.toLowerCase() : intent.active ? 'reinstated' : 'suspended'} in delivery_app.`,
         at: new Date().toISOString(),
         applicationStatus,
         accountStatus,

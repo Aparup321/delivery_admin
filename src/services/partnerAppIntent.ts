@@ -70,6 +70,14 @@ export type PartnerAppWriteIntent =
     at: string
   }
   | {
+    kind: 'delivery-buyer-code'
+    targetType: 'Delivery'
+    targetId: string
+    deliveryId: string
+    buyerOtp: string
+    at: string
+  }
+  | {
     kind: 'delivery-assignment'
     targetType: 'Delivery'
     targetId: string
@@ -98,6 +106,8 @@ export type PartnerAppWriteIntent =
     collectAmount: number | null
     note: string | null
     dropOtp: string | null
+    /** Admin-issued buyer handover code; null when the buyer app owns it. */
+    buyerOtp: string | null
     batchId?: string | null
     batchSize?: number | null
     batchSequence?: number | null
@@ -194,7 +204,10 @@ export interface DeliveryBatchChildIntent {
   orderValue: number | null
   collectAmount: number | null
   note: string | null
+  /** Legacy compatibility field; the console no longer issues this code. */
   dropOtp: string | null
+  /** Admin-issued buyer handover code; omitted when the buyer app supplied one. */
+  buyerOtp: string | null
   expiresAt: string
   requestedAt: string
   at: string
@@ -246,6 +259,7 @@ function batchChildIntent(
     // The buyer app generates the drop-off code; the partner records it at
     // handover. The console never issues or publishes an OTP.
     dropOtp: null,
+    buyerOtp: delivery.buyerOtpSource === 'admin' ? delivery.buyerOtp ?? null : null,
     expiresAt,
     requestedAt: at,
     at,
@@ -474,6 +488,21 @@ export function buildPartnerAppWriteIntent(data: OperationsState, log: AuditLogE
     }
   }
 
+  if (log.eventType === 'Buyer code generated') {
+    const delivery = data.deliveries.find((item) => item.id === log.targetId)
+    if (!delivery?.buyerOtp || delivery.buyerOtpSource !== 'admin') return null
+    // The assignment intent already carries a code generated before publishing.
+    if (delivery.publicationStatus !== 'Published') return null
+    return {
+      kind: 'delivery-buyer-code',
+      targetType: 'Delivery',
+      targetId: delivery.id,
+      deliveryId: delivery.id,
+      buyerOtp: delivery.buyerOtp,
+      at: log.timestamp,
+    }
+  }
+
   // Assigning a partner publishes the offer to delivery_app's deliveries
   // collection so the assigned partner's app receives it live. Reassignments
   // replace partnerUid, which removes the offer from the previous partner.
@@ -525,6 +554,7 @@ export function buildPartnerAppWriteIntent(data: OperationsState, log: AuditLogE
       // The buyer app generates the drop-off code; the partner records it at
       // handover. The console never issues or publishes an OTP.
       dropOtp: null,
+      buyerOtp: delivery.buyerOtpSource === 'admin' ? delivery.buyerOtp ?? null : null,
       batchId: delivery.batchId ?? null,
       batchSequence: delivery.batchSequence ?? null,
       expiresAt,
