@@ -126,6 +126,7 @@ export function BatchDetailPage({ data, open, batchId }: { data: OperationsState
               const assignment = order.assignmentId ? data.assignments.find((item) => item.id === order.assignmentId && item.status === 'Active') : undefined
               const liveChild = liveById.get(order.id)
               const legacyCode = assignment?.dropOtp ?? liveChild?.dropOtp ?? null
+              const adminCode = order.buyerOtpSource === 'admin' ? order.buyerOtp ?? null : null
               const childState = batchChildState(batch, order)
               const canRemove = editableGroup && canManage
               return <tr key={order.id}>
@@ -133,7 +134,7 @@ export function BatchDetailPage({ data, open, batchId }: { data: OperationsState
                 <td><button className="record-id" onClick={() => open(`/admin/deliveries/${order.id}`)}>{order.id}</button><small className="cell-subtext">{order.pickup} <Icon name="arrow" size={12} /> {order.drop}</small></td>
                 <td><StatusBadge status={order.status} />{order.cancelledByPartner && <small className="cell-subtext">Partner cancelled</small>}</td>
                 <td><StatusBadge status={childState} />{order.publicationStatus && <small className={`publish-state publish-${order.publicationStatus.toLowerCase().replace(/\s+/g, '-')}`}>{order.publicationStatus}</small>}</td>
-                <td>{liveChild?.buyerOtp ? <span className="batch-otp-issued"><Icon name="shield" size={13} />Buyer code issued</span> : legacyCode ? <span className="batch-otp-issued" title="Legacy admin-issued code"><Icon name="shield" size={13} />Legacy code</span> : assignment ? <span className="muted-text">Not issued</span> : <span className="muted-text">—</span>}</td>
+                <td>{adminCode ? <span className="batch-otp-issued" title="Buyer handover code issued by the console"><Icon name="shield" size={13} />{adminCode}</span> : liveChild?.buyerOtp ? <span className="batch-otp-issued"><Icon name="shield" size={13} />Buyer code issued</span> : legacyCode ? <span className="batch-otp-issued" title="Legacy admin-issued code"><Icon name="shield" size={13} />Legacy code</span> : assignment ? <span className="muted-text">Not issued</span> : <span className="muted-text">—</span>}</td>
                 <td><small>{order.pickupPincode || '—'} → {order.dropPincode || '—'}</small></td>
                 <td>{formatDate(order.scheduledStart, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td>
                 <td>{canRemove ? <Button size="small" variant="quiet" onClick={() => setRemoveTarget(order.id)}>Remove</Button> : <span className="muted-text">—</span>}</td>
