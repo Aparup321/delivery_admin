@@ -10,6 +10,7 @@ import { useAutoPartnerSync } from './hooks/useAutoPartnerSync'
 
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then((module) => ({ default: module.OverviewPage })))
 const DeliveriesPage = lazy(() => import('./pages/DeliveriesPage').then((module) => ({ default: module.DeliveriesPage })))
+const BackendIntakePage = lazy(() => import('./pages/BackendIntakePage').then((module) => ({ default: module.BackendIntakePage })))
 const BatchesPage = lazy(() => import('./pages/BatchesPage').then((module) => ({ default: module.BatchesPage })))
 const BatchComposerPage = lazy(() => import('./pages/BatchComposerPage').then((module) => ({ default: module.BatchComposerPage })))
 const BatchDetailPage = lazy(() => import('./pages/BatchDetailPage').then((module) => ({ default: module.BatchDetailPage })))
@@ -43,6 +44,7 @@ function routeLabel(pathname: string) {
   if (pathname.startsWith('/admin/deliveries/')) return 'Deliveries'
   if (pathname.startsWith('/admin/partners/')) return 'Partners'
   if (pathname === '/admin/deliveries') return 'Deliveries'
+  if (pathname === '/admin/backend-intake') return 'Order intake'
   if (pathname === '/admin/batches' || pathname.startsWith('/admin/batches/')) return 'Batches'
   if (pathname === '/admin/tracking') return 'Live Tracking'
   if (pathname === '/admin/partners') return 'Partners'
@@ -58,6 +60,7 @@ function routeLabel(pathname: string) {
 const navItems: Array<{ label: string; path: string; icon: IconName; section?: AdminSection; permission?: Permission; mainOnly?: boolean }> = [
   { label: 'Overview', path: '/admin', icon: 'overview' },
   { label: 'Deliveries', path: '/admin/deliveries', icon: 'deliveries', section: 'deliveries' },
+  { label: 'Order intake', path: '/admin/backend-intake', icon: 'plus', section: 'deliveries' },
   { label: 'Batches', path: '/admin/batches', icon: 'route', section: 'deliveries' },
   { label: 'Live Tracking', path: '/admin/tracking', icon: 'pin', section: 'deliveries' },
   { label: 'Partners', path: '/admin/partners', icon: 'partners', section: 'partners' },
@@ -223,13 +226,15 @@ function AdminWorkspace({ session, onSignedOut }: { session: AdminSession; onSig
     if (pathname === '/admin/audit-logs') return userHasSection(user, 'audit-logs')
     if (pathname === '/admin/tracking') return userHasSection(user, 'deliveries')
     if (pathname === '/admin/deliveries' || pathname.startsWith('/admin/deliveries/')) return userHasSection(user, 'deliveries')
+    if (pathname === '/admin/backend-intake') return userHasSection(user, 'deliveries')
     if (pathname === '/admin/batches' || pathname.startsWith('/admin/batches/')) return userHasSection(user, 'deliveries')
     if (pathname === '/admin/partners' || pathname.startsWith('/admin/partners/')) return userHasSection(user, 'partners')
     return false
   }
 
   const pageTitle = activeLabel === 'Overview' ? 'Operations Overview'
-    : activeLabel === 'Deliveries' ? isAssignmentRoute ? `Assign partner · ${selectedDelivery?.id ?? ''}` : isDeliveryDetail ? `Delivery ${selectedDelivery?.id ?? ''}` : 'Deliveries'
+    : activeLabel === 'Order intake' ? 'Backend order intake'
+      : activeLabel === 'Deliveries' ? isAssignmentRoute ? `Assign partner · ${selectedDelivery?.id ?? ''}` : isDeliveryDetail ? `Delivery ${selectedDelivery?.id ?? ''}` : 'Deliveries'
       : activeLabel === 'Batches' ? isBatchComposer ? 'Create batch' : isBatchDetail ? `Batch ${selectedBatchId}` : 'Batches'
         : activeLabel === 'Partners' ? partnerMatch ? `Partner · ${selectedPartnerId}` : partnersView === 'new' ? 'Create partner' : partnersView === 'app' ? 'Partner app data' : partnersView === 'activity' ? 'Partner activity' : 'All partners'
           : activeLabel === 'Live Tracking' ? 'Live Tracking'
@@ -237,7 +242,8 @@ function AdminWorkspace({ session, onSignedOut }: { session: AdminSession; onSig
               : activeLabel === 'KYC Review' ? 'KYC Review'
                 : activeLabel
   const pageSubtitle = activeLabel === 'Overview' ? 'A clear view of the delivery queue, partner availability, and operational exceptions.'
-    : activeLabel === 'Deliveries' ? isAssignmentRoute ? '' : isDeliveryDetail ? 'Operational record, assignment history, and delivery milestones.' : 'Search, filter, assign, and review delivery jobs.'
+    : activeLabel === 'Order intake' ? 'Manually verify Seller order information and create jobs through the trusted DELIVERY backend.'
+      : activeLabel === 'Deliveries' ? isAssignmentRoute ? '' : isDeliveryDetail ? 'Operational record, assignment history, and delivery milestones.' : 'Search, filter, assign, and review delivery jobs.'
       : activeLabel === 'Batches' ? isBatchComposer ? 'Select eligible orders, review the route, and assign one partner.' : isBatchDetail ? 'Planned stop sequence, individual order progress, and batch activity.' : 'Group eligible orders, assign one partner, and monitor every order independently.'
         : activeLabel === 'Partners' ? partnerMatch ? 'Verification, eligibility, availability, and delivery history.' : partnersView === 'new' ? 'Create a partner directory record. Mandatory KYC documents are queued as missing.' : partnersView === 'app' ? 'Read-only delivery_app records synced from the partner backend.' : partnersView === 'activity' ? 'Audit partner activity and suspend or restore a partner when required.' : 'Review all delivery partners, availability, verification, and assignment eligibility.'
           : activeLabel === 'Live Tracking' ? 'Monitor accepted and in-progress deliveries published by delivery_app.'
@@ -248,7 +254,7 @@ function AdminWorkspace({ session, onSignedOut }: { session: AdminSession; onSig
                     : activeLabel === 'Audit Logs' ? 'Append-only history of administrative operations.'
                       : 'Operational configuration and live partner synchronization.'
 
-  const routeKnown = ['/admin', '/admin/deliveries', '/admin/batches', '/admin/tracking', '/admin/partners', '/admin/kyc', '/admin/notifications', '/admin/support', '/admin/audit-logs', '/admin/settings', '/admin/administrators'].includes(routePath) || Boolean(deliveryMatch || partnerMatch || batchMatch)
+  const routeKnown = ['/admin', '/admin/deliveries', '/admin/backend-intake', '/admin/batches', '/admin/tracking', '/admin/partners', '/admin/kyc', '/admin/notifications', '/admin/support', '/admin/audit-logs', '/admin/settings', '/admin/administrators'].includes(routePath) || Boolean(deliveryMatch || partnerMatch || batchMatch)
   const accessDenied = routeKnown && !canOpenRoute(routePath)
   const showHeading = routeKnown && !isAssignmentRoute && !accessDenied
   const partnerViewLabel = partnersView === 'new' ? 'Create partner' : partnersView === 'app' ? 'Partner app data' : partnersView === 'activity' ? 'Partner activity' : ''
@@ -309,6 +315,7 @@ function AdminWorkspace({ session, onSignedOut }: { session: AdminSession; onSig
         {!accessDenied && <Suspense fallback={<RouteLoading />}>
           <>{routePath === '/admin' && <OverviewPage data={frame.data} open={open} />}
           {routePath === '/admin/deliveries' && <DeliveriesPage data={frame.data} open={open} statusFromUrl={query.get('status') ?? undefined} initialSearch={query.get('q') ?? ''} dateFromUrl={query.get('date') ?? undefined} endDateFromUrl={query.get('to') ?? undefined} scopeFromUrl={query.get('scope') ?? undefined} />}
+          {routePath === '/admin/backend-intake' && <BackendIntakePage open={open} />}
           {routePath === '/admin/batches' && <BatchesPage data={frame.data} open={open} />}
           {isBatchComposer && <BatchComposerPage data={frame.data} open={open} initialOrderIds={batchOrderIds} />}
           {isBatchDetail && selectedBatch && <BatchDetailPage data={frame.data} open={open} batchId={selectedBatchId} />}
