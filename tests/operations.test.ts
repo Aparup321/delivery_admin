@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createDemoState } from '../src/domain/seed.ts'
-import { getPartnerEligibility, hasPartnerAccepted, livePresenceState, liveServiceAreas, nextPartnerId, vehicleCanCarry, deliveryPaymentLabel, canAssignDelivery } from '../src/domain/operations.ts'
+import { getPartnerEligibility, hasPartnerAccepted, livePresenceState, liveServiceAreas, nextPartnerId, vehicleCanCarry, deliveryPaymentLabel, canAssignDelivery, distanceKmBetween, livePartnerLocation } from '../src/domain/operations.ts'
 import { batchStatusFor, buildManualBatchRoute, getBatchGrouping, getPartnerBatchEligibility } from '../src/domain/batches.ts'
 import { buildKycQueue, documentTracksExpiry, liveApplicationStatus, liveDocumentsBlocked, partnerVerification } from '../src/domain/kyc.ts'
 import { appReducer, type AppFrame, type OperationAction } from '../src/state/operationsReducer.ts'
@@ -18,6 +18,8 @@ import { DEFAULT_ADMIN_EMAIL, DEMO_RESTRICTED_ADMIN_EMAIL, userCanReadNotificati
 import { clearAdminSession, createAdminSession, createDemoAdminSession, DEMO_OTP_CODE, isDemoOtpValid, readAdminSession, readDemoAdminSession, storeDemoAdminSession } from '../src/auth/adminSession.ts'
 import { localDateKey } from '../src/utils/date.ts'
 import { activityWindow, buildActivityBuckets } from '../src/domain/activity.ts'
+import { createDeliveryBackendClient, DeliveryBackendError, type CreateJobRequest, type DeliveryBackendClient, type DeliveryJob, type PartnerSummary } from '../src/services/deliveryBackend.ts'
+import { assignDeliveryThroughGateway, backendJobMatchesDeliveryId, checkDeliveryGatewaySession, resetDeliveryGatewaySessionCache, resolveBackendJob } from '../src/services/deliveryGateway.ts'
 import { csvCell } from '../src/utils/csv.ts'
 import { redactUrlSecrets, safeExternalUrl } from '../src/utils/url.ts'
 import { clearFirebaseAdminSession, isPersistedSessionFresh, readFirebaseAdminSession, storeFirebaseAdminSession, type FirebaseAdminSession } from '../src/services/firebaseAuth.ts'
@@ -1210,8 +1212,10 @@ test('assigning a linked partner builds a delivery offer write for delivery_app'
   frame = identifyMainAdmin(synced)
   const approved = apply(frame, { type: 'partnerApp.review', recordId: 'live-assignee-uid', decision: 'Approved', note: 'Approved for the assignment test' })
   expectSuccess(approved)
+  const configured = apply(approved, { type: 'settings.save', settings: { ...approved.data.settings, offerTimeoutMinutes: 3 } })
+  expectSuccess(configured)
 
-  const assigned = apply(approved, { type: 'delivery.create', pickup: 'New Town', drop: 'Salt Lake', packageSize: 'Small', weight: 1.5, vehicle: 'Any', scheduledStart: '2026-06-01T11:00:00.000Z', scheduledEnd: '2026-06-01T12:00:00.000Z', instructions: 'Ring the bell twice', category: 'Grocery', itemCount: 3, paymentMode: 'Prepaid', earnings: 90, customerUid: 'customer-chat-1' })
+  const assigned = apply(configured, { type: 'delivery.create', pickup: 'New Town', drop: 'Salt Lake', packageSize: 'Small', weight: 1.5, vehicle: 'Any', scheduledStart: '2026-06-01T11:00:00.000Z', scheduledEnd: '2026-06-01T12:00:00.000Z', instructions: 'Ring the bell twice', category: 'Grocery', itemCount: 3, paymentMode: 'Prepaid', earnings: 90, customerUid: 'customer-chat-1' })
   expectSuccess(assigned)
   const createdId = assigned.data.deliveries[0].id
   assert.equal(assigned.data.deliveries[0].category, 'Grocery')
@@ -1219,13 +1223,17 @@ test('assigning a linked partner builds a delivery offer write for delivery_app'
   assert.equal(assigned.data.deliveries[0].partnerEarnings, 90)
   assert.equal(assigned.data.deliveries[0].customerUid, 'customer-chat-1')
 
-  frame = apply(assigned, { type: 'delivery.assign', deliveryId: createdId, partnerId: approved.data.applications.find((item) => item.partnerAppUid === 'live-assignee-uid')!.partnerId! })
+  frame = apply(assigned, { type: 'delivery.assign', deliveryId: createdId, partnerId: configured.data.applications.find((item) => item.partnerAppUid === 'live-assignee-uid')!.partnerId! })
   expectSuccess(frame)
   const assignment = frame.data.assignments.find((item) => item.deliveryId === createdId)!
   assert.equal(assignment.dropOtp, null)
   const assignedDelivery = frame.data.deliveries.find((item) => item.id === createdId)!
-  assert.match(assignedDelivery.buyerOtp ?? '', /^\d{4}$/)
-  assert.equal(assignedDelivery.buyerOtpSource, 'admin')
+  assert.equal(assignedDelivery.buyerOtp, undefined)
+  assert.equal(assignedDelivery.buyerOtpSource, undefined)
+  assert.equal(
+    new Date(assignedDelivery.offerExpiresAt!).getTime() - new Date(assignment.assignedAt).getTime(),
+    3 * 60_000,
+  )
   const assignLog = frame.data.auditLogs.find((item) => item.eventType === 'Delivery assigned' && item.targetId === createdId)!
   const intent = buildPartnerAppWriteIntent(frame.data, assignLog)
   assert.equal(intent?.kind, 'delivery-assignment')
@@ -1233,14 +1241,17 @@ test('assigning a linked partner builds a delivery offer write for delivery_app'
     assert.equal(intent.partnerAppUid, 'live-assignee-uid')
     assert.equal(intent.deliveryId, createdId)
     assert.equal(intent.dropOtp, null)
-    assert.match(intent.buyerOtp ?? '', /^\d{4}$/)
     assert.equal(intent.category, 'Grocery')
     assert.equal(intent.itemCount, 3)
     assert.equal(intent.paymentMode, 'Prepaid')
     assert.equal(intent.earnings, 90)
     assert.equal(intent.note, 'Ring the bell twice')
     assert.equal(intent.customerUid, 'customer-chat-1')
-    assert.ok(intent.expiresAt > intent.requestedAt)
+    assert.equal(intent.expiresInSeconds, 180)
+    assert.equal(
+      new Date(intent.expiresAt).getTime() - new Date(intent.requestedAt).getTime(),
+      intent.expiresInSeconds * 1_000,
+    )
     assert.ok(intent.distanceKm > 0)
   }
 
@@ -1686,6 +1697,17 @@ test('notification read state and administrative changes are persisted through t
   } finally {
     delete (globalThis as { window?: unknown }).window
   }
+})
+
+test('the partner accept timer defaults to two minutes and validation stays 1-60', () => {
+  const frame = frameWithDemo()
+  assert.equal(frame.data.settings.offerTimeoutMinutes, 2)
+  const minimum = apply(frame, { type: 'settings.save', settings: { ...frame.data.settings, offerTimeoutMinutes: 1 } })
+  expectSuccess(minimum)
+  assert.equal(minimum.data.settings.offerTimeoutMinutes, 1)
+  const maximum = apply(minimum, { type: 'settings.save', settings: { ...minimum.data.settings, offerTimeoutMinutes: 60 } })
+  expectSuccess(maximum)
+  assert.equal(maximum.data.settings.offerTimeoutMinutes, 60)
 })
 
 test('invalid settings and unauthorized administrative writes leave saved settings unchanged', () => {
@@ -2534,8 +2556,8 @@ test('batch creation publishes every child with the same batch contract', () => 
   assert.equal(second.status, 'Assigned')
   assert.ok(first.assignmentId)
   assert.ok(second.assignmentId)
-  assert.match(first.buyerOtp ?? '', /^\d{4}$/)
-  assert.match(second.buyerOtp ?? '', /^\d{4}$/)
+  assert.equal(first.buyerOtp, undefined)
+  assert.equal(second.buyerOtp, undefined)
   assert.ok(created.data.assignments.filter((item) => [first.id, second.id].includes(item.deliveryId)).every((item) => item.dropOtp === null))
   assert.equal(first.batchId, 'BAT-0001')
   assert.equal(second.batchId, 'BAT-0001')
@@ -3316,26 +3338,314 @@ test('a partner rejection after acceptance is ignored and the assignment is pres
   assert.ok(result.data.auditLogs.some((event) => event.eventType === 'Partner rejection ignored' && event.targetId === 'DLV-1048'))
 })
 
-test('the console can issue a buyer handover code without exposing an Admin OTP', () => {
+test('plaintext buyer-code generation is retired and legacy codes stay read-only', () => {
   const frame = identifyMainAdmin(frameWithDemo())
-  const delivery = frame.data.deliveries.find((item) => item.id === 'DLV-1048')!
-  delivery.publicationStatus = 'Published'
+  const delivery = frame.data.deliveries.find((item) => item.id === 'DLV-1046')!
   assert.equal(delivery.buyerOtp, undefined)
-  const issued = apply(frame, { type: 'delivery.generate-buyer-code', deliveryId: delivery.id })
-  expectSuccess(issued)
-  const updated = issued.data.deliveries.find((item) => item.id === delivery.id)!
-  assert.match(updated.buyerOtp ?? '', /^\d{4}$/)
-  assert.equal(updated.buyerOtpSource, 'admin')
-  const log = issued.data.auditLogs.find((event) => event.eventType === 'Buyer code generated' && event.targetId === delivery.id)!
-  assert.ok(log)
-  const intent = buildPartnerAppWriteIntent(issued.data, log)
-  assert.equal(intent?.kind, 'delivery-buyer-code')
-  if (intent?.kind === 'delivery-buyer-code') {
-    assert.equal(intent.buyerOtp, updated.buyerOtp)
-    assert.equal(intent.deliveryId, delivery.id)
-  }
+  const assigned = apply(frame, { type: 'delivery.assign', deliveryId: delivery.id, partnerId: 'DP-0187' })
+  expectSuccess(assigned)
+  assert.equal(assigned.data.deliveries.find((item) => item.id === delivery.id)?.buyerOtp, undefined)
+  assert.equal(assigned.data.deliveries.find((item) => item.id === delivery.id)?.buyerOtpSource, undefined)
+  assert.equal(assigned.data.auditLogs.some((event) => event.eventType === 'Buyer code generated'), false)
 
-  const duplicate = apply(issued, { type: 'delivery.generate-buyer-code', deliveryId: delivery.id })
-  assert.equal(duplicate.feedback?.kind, 'error')
-  assert.match(duplicate.feedback?.message ?? '', /already.*issued/i)
+  // A code written by the retired console workflow remains visible and is
+  // never overwritten or republished by a new assignment.
+  const legacy = identifyMainAdmin(frameWithDemo())
+  const legacyDelivery = legacy.data.deliveries.find((item) => item.id === 'DLV-1046')!
+  legacyDelivery.buyerOtp = '4821'
+  legacyDelivery.buyerOtpSource = 'admin'
+  const reassigned = apply(legacy, { type: 'delivery.assign', deliveryId: legacyDelivery.id, partnerId: 'DP-0187' })
+  expectSuccess(reassigned)
+  const updated = reassigned.data.deliveries.find((item) => item.id === legacyDelivery.id)!
+  assert.equal(updated.buyerOtp, '4821')
+  assert.equal(updated.buyerOtpSource, 'admin')
+})
+
+test('the DELIVERY backend client sends the approved manual job shape to /v1', async () => {
+  let capturedUrl = ''
+  let capturedInit: RequestInit | null = null
+  const client = createDeliveryBackendClient({
+    baseUrl: 'https://delivery-api.test',
+    getToken: async () => 'firebase-id-token',
+    fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = String(url)
+      capturedInit = init ?? null
+      return new Response(JSON.stringify({ id: 'job-1', displayId: 'DLV-1', status: 'READY_FOR_ASSIGNMENT' }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch,
+  })
+  const body: CreateJobRequest = {
+    sourceType: 'grocery',
+    externalReference: { system: 'manual', displayId: 'SELLER-1042', note: 'Seller ticket' },
+    seller: { name: 'FreshMart', phone: '9000000001', address: 'New Town', latitude: 22.58, longitude: 88.46 },
+    buyer: { name: 'Buyer', phone: '9000000002', address: 'Salt Lake', latitude: 22.57, longitude: 88.41, instructions: 'Gate 2' },
+    package: { itemCount: 2, weightKg: null, description: 'Groceries' },
+    payment: { mode: 'cod', orderValuePaise: 42000, collectAmountPaise: 42000 },
+    schedule: { pickupAfter: '2026-12-10T10:00:00.000Z', deliverBy: null },
+    operatorVerification: { method: 'callback_seller', verifiedAt: '2026-12-10T09:00:00.000Z', evidenceRef: 'OPS-TICKET-4412' },
+    duplicateOverride: null,
+  }
+  await client.createJob(body, 'intake-key-1')
+  assert.equal(capturedUrl, 'https://delivery-api.test/v1/admin/delivery-jobs')
+  assert.ok(capturedInit)
+  const headers = new Headers(capturedInit.headers)
+  assert.equal(capturedInit.method, 'POST')
+  assert.equal(headers.get('Authorization'), 'Bearer firebase-id-token')
+  assert.equal(headers.get('Idempotency-Key'), 'intake-key-1')
+  const sent = JSON.parse(String(capturedInit.body))
+  assert.equal(sent.sourceType, 'grocery')
+  assert.equal(sent.externalReference.displayId, 'SELLER-1042')
+  assert.equal(sent.seller.name, 'FreshMart')
+  assert.equal(sent.buyer.phone, '9000000002')
+  assert.equal(sent.package.itemCount, 2)
+  assert.equal(sent.payment.collectAmountPaise, 42000)
+  assert.equal(sent.operatorVerification.method, 'callback_seller')
+  assert.equal(sent.operatorVerification.evidenceRef, 'OPS-TICKET-4412')
+  assert.equal(sent.duplicateOverride, null)
+})
+
+test('the DELIVERY backend client calls the one-time delivery-code endpoint', async () => {
+  let capturedUrl = ''
+  const client = createDeliveryBackendClient({
+    baseUrl: 'https://delivery-api.test/v1',
+    getToken: async () => 'firebase-id-token',
+    fetchImpl: (async (url: string | URL | Request) => {
+      capturedUrl = String(url)
+      return new Response(JSON.stringify({
+        code: '4321', codeVersion: 1,
+        issuedAt: '2026-12-10T09:00:00.000Z', expiresAt: '2026-12-11T09:00:00.000Z',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch,
+  })
+  const issued = await client.issueCode('job-1', { reason: 'Pilot code', ttlHours: 24 }, 'code-key-1')
+  assert.equal(capturedUrl, 'https://delivery-api.test/v1/admin/delivery-jobs/job-1/delivery-code')
+  assert.equal(issued.code, '4321')
+})
+
+test('the DELIVERY backend client exposes duplicate candidate details from the gateway', async () => {
+  const client = createDeliveryBackendClient({
+    baseUrl: 'https://delivery-api.test/v1',
+    getToken: async () => 'firebase-id-token',
+    fetchImpl: (async () => new Response(JSON.stringify({
+      error: {
+        code: 'DUPLICATE_JOB_CANDIDATE',
+        message: 'A similar delivery job already exists.',
+        details: { candidates: [{ jobId: 'job-9', displayId: 'DLV-9', status: 'OFFERED' }] },
+      },
+    }), { status: 409, headers: { 'Content-Type': 'application/json' } })) as typeof fetch,
+  })
+  await assert.rejects(
+    () => client.createJob({} as CreateJobRequest, 'duplicate-key'),
+    (error: unknown) => {
+      assert.ok(error instanceof DeliveryBackendError)
+      assert.equal(error.status, 409)
+      assert.equal(error.code, 'DUPLICATE_JOB_CANDIDATE')
+      const details = error.details as { candidates?: Array<{ displayId?: string }> }
+      assert.equal(details.candidates?.[0]?.displayId, 'DLV-9')
+      return true
+    },
+  )
+})
+
+function gatewayTestJob(overrides: Partial<DeliveryJob> = {}): DeliveryJob {
+  return {
+    id: 'job-uuid',
+    displayId: 'DLV-1046',
+    sourceType: 'grocery',
+    externalReference: null,
+    provenance: {
+      orderData: 'operator_entered',
+      operatorVerification: { method: 'callback_seller', verifiedBy: 'admin-uid', verifiedAt: '2026-12-11T09:00:00.000Z', evidenceRef: 'OPS-1' },
+    },
+    seller: { name: 'Seller', shopId: null, phoneMasked: '+91 ••••• 0001', address: 'Pickup' },
+    buyer: { name: 'Buyer', phoneMasked: '+91 ••••• 0002', address: 'Drop', instructions: null },
+    pickup: { name: 'New Town', address: 'New Town', latitude: 22.58, longitude: 88.46 },
+    drop: { name: 'Salt Lake', address: 'Salt Lake', latitude: 22.57, longitude: 88.41 },
+    package: { itemCount: 1, weightKg: null, description: null },
+    payment: { mode: 'prepaid', orderValuePaise: null, collectAmountPaise: null },
+    schedule: { pickupAfter: null, deliverBy: null },
+    status: 'READY_FOR_ASSIGNMENT',
+    deliveryCode: { issued: false, version: null, issuedAt: null, expiresAt: null, consumedAt: null, attemptsRemaining: null, lockedUntil: null },
+    activeOfferId: null,
+    activeAssignmentId: null,
+    version: 1,
+    createdAt: '2026-12-11T09:00:00.000Z',
+    updatedAt: '2026-12-11T09:00:00.000Z',
+    ...overrides,
+  }
+}
+
+const gatewayTestPartner: PartnerSummary = {
+  id: 'partner-uuid',
+  uid: 'live-partner-uid',
+  fullName: 'Partner',
+  phoneMasked: '+91 ••••• 0003',
+  email: null,
+  city: null,
+  vehicleType: 'bike',
+  serviceAreas: [],
+  status: 'active',
+  applicationStatus: 'approved',
+  kycStatus: 'approved',
+  availability: 'available',
+  activeJobs: 0,
+  maxActiveJobs: 3,
+  version: 1,
+}
+
+test('gateway activation requires a successful admin session', async () => {
+  resetDeliveryGatewaySessionCache()
+  const live = {
+    baseUrl: 'https://gateway-live.test/v1',
+    session: async () => ({ adminId: 'admin-1', permissions: ['delivery.jobs.assign'], serverTime: '2026-12-11T09:00:00.000Z' }),
+  } as unknown as DeliveryBackendClient
+  const liveSession = await checkDeliveryGatewaySession(live, 1_000)
+  assert.equal(liveSession.live, true)
+  assert.equal(liveSession.session?.adminId, 'admin-1')
+
+  resetDeliveryGatewaySessionCache()
+  const unavailable = {
+    baseUrl: 'https://gateway-down.test/v1',
+    session: async () => { throw new DeliveryBackendError(404, { code: 'NOT_FOUND', message: 'Gateway is not deployed.' }) },
+  } as unknown as DeliveryBackendClient
+  const failedSession = await checkDeliveryGatewaySession(unavailable, 2_000)
+  assert.equal(failedSession.live, false)
+  assert.match(failedSession.error ?? '', /not deployed/i)
+  resetDeliveryGatewaySessionCache()
+})
+
+test('gateway job reads resolve an opaque job by its display id', async () => {
+  const job = gatewayTestJob()
+  const client = {
+    getJob: async () => { throw new DeliveryBackendError(404, { code: 'NOT_FOUND', message: 'No job with that id.' }) },
+    listJobs: async () => ({ items: [job], nextCursor: null }),
+  } as unknown as DeliveryBackendClient
+  const resolved = await resolveBackendJob(client, 'DLV-1046')
+  assert.equal(resolved?.id, 'job-uuid')
+  assert.equal(backendJobMatchesDeliveryId(job, '#DLV-1046'), true)
+  assert.equal(backendJobMatchesDeliveryId(job, 'DLV-9999'), false)
+})
+
+test('gateway assignment publishes with the configured partner accept timer', async () => {
+  const calls: Array<{ step: string; body?: unknown }> = []
+  const client = {
+    getJob: async () => gatewayTestJob(),
+    listPartners: async () => ({ items: [gatewayTestPartner], nextCursor: null }),
+    createOffer: async (jobId: string, body: unknown) => {
+      calls.push({ step: `create:${jobId}`, body })
+      return { id: 'offer-uuid', status: 'DRAFT' }
+    },
+    publishOffer: async (jobId: string, offerId: string) => {
+      calls.push({ step: `publish:${jobId}:${offerId}` })
+      return { id: offerId, status: 'PUBLISHED' }
+    },
+    withdrawOffer: async () => { throw new Error('An unoffered job must not be withdrawn.') },
+  } as unknown as DeliveryBackendClient
+
+  const result = await assignDeliveryThroughGateway({
+    client,
+    deliveryId: 'DLV-1046',
+    partnerAppUid: 'live-partner-uid',
+    expiresInSeconds: 180,
+    reason: 'Manual assignment from the Admin console.',
+  })
+  assert.equal(result.status, 'published')
+  assert.deepEqual(calls[0], {
+    step: 'create:job-uuid',
+    body: { partnerId: 'partner-uuid', expiresInSeconds: 180 },
+  })
+  assert.deepEqual(calls[1], { step: 'publish:job-uuid:offer-uuid' })
+})
+
+test('gateway reassignment uses the active assignment and partner accept timer', async () => {
+  let captured: { jobId: string; assignmentId: string; body: unknown } | null = null
+  const client = {
+    getJob: async () => gatewayTestJob({ status: 'ACCEPTED', activeAssignmentId: 'assignment-uuid' }),
+    listPartners: async () => ({ items: [gatewayTestPartner], nextCursor: null }),
+    reassign: async (jobId: string, assignmentId: string, body: unknown) => {
+      captured = { jobId, assignmentId, body }
+      return { assignment: { id: 'assignment-new' }, offer: { id: 'offer-new', status: 'PUBLISHED' } }
+    },
+  } as unknown as DeliveryBackendClient
+
+  const result = await assignDeliveryThroughGateway({
+    client,
+    deliveryId: 'DLV-1046',
+    partnerAppUid: 'live-partner-uid',
+    expiresInSeconds: 120,
+    reason: 'Previous partner cancelled.',
+  })
+  assert.equal(result.status, 'published')
+  if (result.status === 'published') assert.equal(result.assignmentId, 'assignment-new')
+  assert.deepEqual(captured, {
+    jobId: 'job-uuid',
+    assignmentId: 'assignment-uuid',
+    body: { partnerId: 'partner-uuid', reason: 'Previous partner cancelled.', expiresInSeconds: 120 },
+  })
+})
+
+test('gateway assignment leaves legacy records on the direct path when no job matches', async () => {
+  const client = {
+    getJob: async () => { throw new DeliveryBackendError(404, { code: 'NOT_FOUND', message: 'No job with that id.' }) },
+    listJobs: async () => ({ items: [], nextCursor: null }),
+  } as unknown as DeliveryBackendClient
+  const result = await assignDeliveryThroughGateway({
+    client,
+    deliveryId: 'DLV-1046',
+    partnerAppUid: 'live-partner-uid',
+    expiresInSeconds: 120,
+    reason: 'Manual assignment.',
+  })
+  assert.equal(result.status, 'unmapped')
+})
+
+test('the DELIVERY gateway expiry sweep uses the admin token and internal endpoint', async () => {
+  let capturedUrl = ''
+  let capturedInit: RequestInit | null = null
+  const client = createDeliveryBackendClient({
+    baseUrl: 'https://delivery-api.test',
+    getToken: async () => 'firebase-id-token',
+    fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = String(url)
+      capturedInit = init ?? null
+      return new Response(JSON.stringify({ expired: 2, offerIds: ['offer-1', 'offer-2'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch,
+  })
+  const result = await client.expireDue({ now: '2026-12-11T09:10:00.000Z' }, 'sweep-key-1')
+  assert.equal(capturedUrl, 'https://delivery-api.test/v1/internal/offers/expire-due')
+  assert.ok(capturedInit)
+  assert.equal(capturedInit.method, 'POST')
+  const headers = new Headers(capturedInit.headers)
+  assert.equal(headers.get('Authorization'), 'Bearer firebase-id-token')
+  assert.equal(headers.get('Idempotency-Key'), 'sweep-key-1')
+  assert.equal(JSON.parse(String(capturedInit.body)).now, '2026-12-11T09:10:00.000Z')
+  assert.equal(result.expired, 2)
+  assert.deepEqual(result.offerIds, ['offer-1', 'offer-2'])
+})
+
+test('live partner distance ranks eligible partners by pickup proximity', () => {
+  const pickup = { latitude: 22.5867, longitude: 88.467 }
+  const drop = { latitude: 22.5726, longitude: 88.416 }
+  const distanceKm = distanceKmBetween(pickup, drop)
+  assert.ok(distanceKm > 5 && distanceKm < 6)
+  const record = {
+    id: 'live-partner-uid', partnerId: null, name: 'Partner', phone: null, email: null,
+    vehicle: null, status: 'active', applicationStatus: 'approved', isOnline: true,
+    serviceAreas: [], updatedAt: '2026-12-11T09:00:00.000Z',
+    fields: {
+      'lastLocation.latitude': '22.5867',
+      'lastLocation.longitude': '88.467',
+      'lastLocation.updatedAt': '2026-12-11T09:00:00.000Z',
+    },
+    syncedAt: '2026-12-11T09:00:00.000Z',
+  }
+  const fresh = livePartnerLocation(record, Date.parse('2026-12-11T09:30:00.000Z'))
+  assert.equal(fresh?.latitude, 22.5867)
+  assert.equal(fresh?.longitude, 88.467)
+  assert.equal(livePartnerLocation(record, Date.parse('2026-12-11T12:00:00.000Z')), null)
 })
