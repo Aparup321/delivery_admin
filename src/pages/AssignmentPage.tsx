@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { userCan } from '../domain/admin'
 import type { Delivery, OperationsState, Partner } from '../domain/model'
-import { canAssignDelivery, getPartnerEligibility, isLivePartnerApproved, livePresenceState } from '../domain/operations'
+import { canAssignDelivery, distanceKmBetween, getPartnerEligibility, isLivePartnerApproved, livePartnerLocation, livePresenceState } from '../domain/operations'
+import { serviceAreaCoordinate } from '../domain/serviceAreas'
 import { Button, Dialog, EmptyState, formatDate, Icon, PageHeading, Panel, PanelHeading, StatusBadge } from '../components/ui'
 import { readPartnerAppToken, syncPartnerAppRecords } from '../services/partnerApp'
 import { hasFirebaseAdminSession } from '../services/firebaseAuth'
 import { describeSyncError } from '../services/firestoreQuota'
+import { useDeliveryGateway } from '../hooks/useDeliveryGateway'
 import { useOperations } from '../state/OperationsProvider'
 
 interface Props {
@@ -30,8 +32,13 @@ export function AssignmentPage({ data, delivery, open }: Props) {
   const [confirm, setConfirm] = useState(false)
   const [refreshingPartners, setRefreshingPartners] = useState(false)
   const [refreshError, setRefreshError] = useState('')
+  const [expiringOffers, setExpiringOffers] = useState(false)
+  const [expiryNotice, setExpiryNotice] = useState('')
+  const [expiryError, setExpiryError] = useState('')
   const autoSyncRef = useRef(false)
+  const gateway = useDeliveryGateway()
   const now = Date.now()
+  const pickupCoordinate = delivery.pickupLocation ?? serviceAreaCoordinate(delivery.pickup)
   // In a live partner-app connection an unlinked admin record cannot receive
   // the order, so it must not look assignable in the candidate list. This is
   // based on the connection, not the cache: an empty or failed first sync must
@@ -42,20 +49,32 @@ export function AssignmentPage({ data, delivery, open }: Props) {
   const liveRecordsLoaded = data.partnerAppRecords.length > 0
   const evaluations = useMemo(() => data.partners.map((partner) => {
     const evaluation = getPartnerEligibility(data, partner, delivery, now)
-    if (!liveAppConnected || linkedToApp(partner)) return { partner, ...evaluation }
+    const record = partner.partnerAppUid ? data.partnerAppRecords.find((item) => item.id === partner.partnerAppUid) : undefined
+    const location = livePartnerLocation(record, now)
+    const distanceToPickup = location ? distanceKmBetween(location, pickupCoordinate) : null
+    if (!liveAppConnected || linkedToApp(partner)) return { partner, ...evaluation, distanceToPickup }
     return {
       partner,
       ...evaluation,
+      distanceToPickup,
       eligible: false,
       reasons: [...evaluation.reasons, 'Not linked to a delivery_app account'],
     }
-  }), [data, delivery, liveAppConnected, now])
+  }), [data, delivery, liveAppConnected, now, pickupCoordinate])
   const matches = (partner: Partner) => {
     const record = partner.partnerAppUid ? data.partnerAppRecords.find((item) => item.id === partner.partnerAppUid) : undefined
     const text = `${partner.id} ${partner.name} ${partner.vehicle} ${partner.serviceAreas.join(' ')} ${record?.applicationStatus ?? ''} ${record?.status ?? ''}`.toLowerCase()
     return (!query.trim() || text.includes(query.trim().toLowerCase())) && (availabilityFilter === 'All' || partner.availability === availabilityFilter)
   }
-  const eligible = evaluations.filter((entry) => entry.eligible && matches(entry.partner))
+  // Manual assignment stays manual: location only ranks the eligible list and
+  // labels the nearest row. Partners without a fresh live fix stay last.
+  const eligible = evaluations
+    .filter((entry) => entry.eligible && matches(entry.partner))
+    .sort((left, right) => {
+      if (left.distanceToPickup == null) return right.distanceToPickup == null ? 0 : 1
+      if (right.distanceToPickup == null) return -1
+      return left.distanceToPickup - right.distanceToPickup
+    })
   const ineligible = evaluations.filter((entry) => !entry.eligible && matches(entry.partner))
   const offlineOnlyBlocked = eligible.length === 0
     && ineligible.some((entry) => entry.reasons.some((reason) => /offline|presence record/i.test(reason)))
@@ -80,6 +99,26 @@ export function AssignmentPage({ data, delivery, open }: Props) {
     if (!selectedEntry) return
     dispatch({ type: 'offer.create', deliveryId: delivery.id, partnerId: selectedEntry.partner.id })
     open(`/admin/deliveries/${delivery.id}`)
+  }
+
+  async function expireDueOffers() {
+    if (!gateway.client) {
+      setExpiryError('The DELIVERY gateway is not configured.')
+      return
+    }
+    setExpiringOffers(true)
+    setExpiryNotice('')
+    setExpiryError('')
+    try {
+      const result = await gateway.client.expireDue({ now: new Date().toISOString() })
+      setExpiryNotice(result.expired === 0
+        ? 'The backend had no due offers to expire.'
+        : `The backend expired ${result.expired} due offer${result.expired === 1 ? '' : 's'}.`)
+    } catch (error) {
+      setExpiryError(error instanceof Error ? error.message : 'The backend offer sweep could not be run.')
+    } finally {
+      setExpiringOffers(false)
+    }
   }
 
   async function refreshPartnerAvailability() {
@@ -145,7 +184,8 @@ export function AssignmentPage({ data, delivery, open }: Props) {
         {refreshError && <div className="soft-notice error-notice"><Icon name="alert" size={15} /><span>{refreshError}</span></div>}
         {offlineOnlyBlocked && <div className="soft-notice"><Icon name="alert" size={15} /><span>No partner is currently online in delivery_app. Open the partner app and switch <strong>Online</strong>; the console refreshes presence every 15 seconds. You can also click <strong>Refresh availability</strong>.</span></div>}
         <div className="table-scroll"><table className="data-table candidate-table"><thead><tr><th></th><th>Partner</th><th>Approval / account</th><th>Vehicle</th><th>Service area</th><th>Availability</th><th>Verification</th><th>Current assignment</th><th>Eligibility / reason</th></tr></thead><tbody>
-          {entries.map(({ partner, reasons, eligible: canTake, validDocuments, requiredDocuments, currentAssignment }) => {
+          {entries.map(({ partner, reasons, eligible: canTake, validDocuments, requiredDocuments, currentAssignment, distanceToPickup }, index) => {
+            const nearest = tab === 'Eligible' && index === 0 && distanceToPickup != null
             const active = currentAssignment ? data.deliveries.find((item) => item.id === currentAssignment) : null
             const liveRecord = partner.partnerAppUid ? data.partnerAppRecords.find((record) => record.id === partner.partnerAppUid) : undefined
             const liveApproved = isLivePartnerApproved(liveRecord)
@@ -166,7 +206,7 @@ export function AssignmentPage({ data, delivery, open }: Props) {
             const presenceTone = presence === 'online' ? 'online' : presence === 'offline' || presence === 'stale' ? 'offline' : ''
             return <tr key={partner.id} onClick={() => canTake && setSelectedId(partner.id)} className={`${canTake && selectedId === partner.id ? 'candidate-selected' : ''} ${!canTake ? 'candidate-ineligible' : ''}`}>
               <td><input type="radio" name="partner" checked={canTake && selectedId === partner.id} disabled={!canTake} onChange={() => setSelectedId(partner.id)} aria-label={`Select ${partner.name}`} /></td>
-              <td><span className="partner-cell"><span className="mini-avatar">{partner.name.split(' ').map((part) => part[0]).join('').replace('.', '')}</span><span><b>{partner.name}</b><small>{partner.id}{partner.partnerAppUid ? ` · ${partner.partnerAppUid}` : ''}</small>{liveAppConnected && (linkedToApp(partner) ? <em className="link-badge linked">App linked</em> : <em className="link-badge unlinked">Not linked</em>)}<small className={`live-presence ${presenceTone}`} title={presenceStamp ? `Last presence ${formatDate(presenceStamp)}` : undefined}>{livePresence}</small></span></span></td>
+              <td><span className="partner-cell"><span className="mini-avatar">{partner.name.split(' ').map((part) => part[0]).join('').replace('.', '')}</span><span><b>{partner.name}</b><small>{partner.id}{partner.partnerAppUid ? ` · ${partner.partnerAppUid}` : ''}</small>{liveAppConnected && (linkedToApp(partner) ? <em className="link-badge linked">App linked</em> : <em className="link-badge unlinked">Not linked</em>)}<small className={`live-presence ${presenceTone}`} title={presenceStamp ? `Last presence ${formatDate(presenceStamp)}` : undefined}>{livePresence}</small>{distanceToPickup != null && <small className="live-presence" title="Straight-line distance from the latest live location to pickup">{distanceToPickup.toFixed(1)} km to pickup</small>}{nearest && <em className="link-badge nearest">Nearest</em>}</span></span></td>
               <td><span className="application-documents"><strong>{data.partnerAppRecords.find((record) => record.id === partner.partnerAppUid)?.applicationStatus ?? (data.applications.find((application) => application.partnerId === partner.id)?.status ?? 'Admin record')}</strong><small>{data.partnerAppRecords.find((record) => record.id === partner.partnerAppUid)?.status ?? 'Local account'}</small></span></td>
               <td><span className="vehicle-cell"><Icon name={partner.vehicle === 'Van' ? 'van' : partner.vehicle === 'On foot' ? 'user' : 'bike'} size={16} />{partner.vehicle}</span></td>
               <td><span className="area-list">{partner.serviceAreas.slice(0, 2).join(', ')}{partner.serviceAreas.length > 2 && <small>+{partner.serviceAreas.length - 2} areas</small>}</span></td>
@@ -190,7 +230,7 @@ export function AssignmentPage({ data, delivery, open }: Props) {
           {!liveAppConnected && <><Button className="full-width" disabled={!selectedEntry || !canAssign || Boolean(assigned)} onClick={createOffer}><Icon name="clock" size={15} />Create simulated partner offer</Button>
           <p className="demo-disclaimer-small">Simulated offers are available only without a live partner-app connection. Use Confirm assignment to publish a real order.</p></>}
         </Panel>
-        <Panel className="assignment-policy"><PanelHeading title="Offer policy" /><div className="policy-row"><span>Offer timeout</span><strong>{data.settings.offerTimeoutMinutes} min</strong></div><div className="policy-row"><span>Max attempts</span><strong>{data.settings.maxAssignmentAttempts}</strong></div><div className="policy-row"><span>Fallback</span><StatusBadge status={data.settings.fallbackEnabled ? 'Available' : 'Offline'} /></div><button className="text-link" onClick={() => open('/admin/settings')}>Review settings <Icon name="arrow" size={14} /></button></Panel>
+        <Panel className="assignment-policy"><PanelHeading title="Assignment policy" detail={gateway.live ? 'DELIVERY gateway connected' : undefined} /><div className="policy-row"><span>Partner accept timer</span><strong>{data.settings.offerTimeoutMinutes} min</strong></div><div className="policy-row"><span>Max attempts</span><strong>{data.settings.maxAssignmentAttempts}</strong></div><div className="policy-row"><span>Fallback</span><StatusBadge status={data.settings.fallbackEnabled ? 'Available' : 'Offline'} /></div>{gateway.live && <div className="policy-row"><span>Backend offer sweep</span><Button size="small" variant="quiet" disabled={expiringOffers} onClick={() => { void expireDueOffers() }}>{expiringOffers ? 'Expiring…' : 'Expire due now'}</Button></div>}{expiryNotice && <p className="demo-disclaimer-small">{expiryNotice}</p>}{expiryError && <p className="demo-disclaimer-small text-danger">{expiryError}</p>}<button className="text-link" onClick={() => open('/admin/settings')}>Review settings <Icon name="arrow" size={14} /></button></Panel>
       </aside>
     </div>}
 

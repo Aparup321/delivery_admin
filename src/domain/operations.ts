@@ -109,7 +109,13 @@ function coordinatesFromRecord(record: PartnerAppRecord | undefined, now: number
   return { latitude, longitude }
 }
 
-function distanceKmBetween(left: DeliveryLocation, right: DeliveryLocation) {
+/** Latest live partner fix, or null when missing or older than the presence TTL. */
+export function livePartnerLocation(record: PartnerAppRecord | undefined, now = Date.now()): DeliveryLocation | null {
+  return coordinatesFromRecord(record, now)
+}
+
+/** Straight-line (haversine) distance in kilometres. */
+export function distanceKmBetween(left: DeliveryLocation, right: DeliveryLocation) {
   const toRadians = (value: number) => value * Math.PI / 180
   const earthRadiusKm = 6371
   const deltaLatitude = toRadians(right.latitude - left.latitude)

@@ -657,6 +657,7 @@ a { color: inherit; }
 .link-badge { display: inline-flex; width: fit-content; margin-top: 2px; padding: 1px 5px; border-radius: 3px; font-size: 7px; font-style: normal; font-weight: 650; }
 .link-badge.linked { color: #2b7d59; background: #eaf6ef; }
 .link-badge.unlinked { color: #a16a18; background: #fff4e2; }
+.link-badge.nearest { color: #1f5f8b; background: #e9f3fb; }
 .select-partner-hint { display: grid; justify-items: center; padding: 15px 18px 13px; text-align: center; }
 .select-partner-hint .empty-icon { width: 32px; height: 32px; margin-bottom: 8px; }
 .select-partner-hint strong { color: #4e4956; font-size: 9px; }
