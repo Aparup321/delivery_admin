@@ -89,16 +89,51 @@ do not claim zero-latency Admin updates while the REST fallback is enabled.
 - Unassigned jobs live in the shared workflow document. Assigning a partner
   publishes `deliveries/{deliveryId}`; reassignment uses an update mask that
   excludes `dropOtp`, so legacy codes and future buyer-code fields survive.
-- The Admin App never issues a login or delivery OTP. For the pilot it can
-  generate a four-digit buyer handover code (`buyerOtp`) from the delivery
-  detail **Generate buyer code** action and share it with the buyer
-  out-of-band; the buyer app can also supply the code. Generated codes are
-  visible to authorized operators with a copy action. The console labels the
-  state as buyer code issued, legacy code, or code not issued and hides
-  plaintext codes that came from the buyer app.
+- The Admin App never issues a login or delivery OTP. The DELIVERY backend
+  mints the four-digit buyer handover code when the partner accepts and reveals
+  it to the buyer in their app; the console never generates or displays the
+  plaintext backend code. A `buyerOtp` written by the retired console workflow
+  remains visible read-only as a legacy code. The console labels the state as
+  buyer code issued, legacy code, backend issues on acceptance, or no code.
+- The **Partner accept timer (minutes)** setting defaults to 2 and is validated
+  between 1 and 60. It controls both the direct Firestore `expiresAt`
+  (`assignedAt + minutes × 60,000`) and the gateway `expiresInSeconds`
+  (`minutes × 60`) used by create-offer and reassign requests.
+- Assignment remains manual. When a partner's live location is fresh, the
+  eligible list is sorted by straight-line distance to pickup and the nearest
+  row is labelled **Nearest**. No partner is selected automatically.
 - A partner rejection after acceptance is ignored by the Admin reconciler and
   recorded as an invalid transition. The Partner App rules still need to deny
   that write; the Admin client cannot enforce another client's rules.
 - A live single offer past `expiresAt` is shown as expired and can be released
   manually by reassignment or Remove partner. Automatic release requires a
   server-side sweep to avoid racing an acceptance.
+
+## DELIVERY gateway intake
+
+The Admin client now includes `src/services/deliveryBackend.ts`, a typed client for
+the `/v1` DELIVERY gateway. It is disabled until `VITE_DELIVERY_API_BASE_URL`
+is set to a gateway base ending in `/v1`.
+
+The **Order intake** page uses only the implemented gateway operations:
+`GET /v1/admin/session`, `GET /v1/admin/delivery-jobs` and
+`POST /v1/admin/delivery-jobs`.
+Manual jobs carry the approved `CreateJobRequest` fields, including
+`operatorVerification` and an untrusted `externalReference`. The page labels
+the result operator-verified, never buyer-verified, and never claims to have
+retrieved or verified a NOMAD order automatically. It does not issue a delivery
+code; the backend mints it on partner acceptance.
+
+When the gateway session is live, delivery detail reads the matching backend
+job by display id (falling back to the job list) and surfaces the backend
+status, offer deadline, and code-issued metadata. Assignment and reassignment
+try the gateway first and fall back to the direct Firestore offer path when no
+gateway job or partner matches. The assignment policy panel then shows a
+gateway-only **Expire due now** action that calls
+`POST /v1/internal/offers/expire-due` with the admin token. Without a live
+gateway session, none of these actions are shown.
+
+The gateway does not yet implement Admin partner/KYC endpoints, Admin job
+updates, or eligible-order retrieval. The client keeps those methods for the
+approved contract but the intake page does not call them. No plaintext delivery
+code is stored in page state, localStorage, shared workflow state or logs.
