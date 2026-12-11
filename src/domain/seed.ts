@@ -182,7 +182,7 @@ export const DEFAULT_PARTNER_APP_CONFIG: PartnerAppConfig = applyFirebaseConnect
 })
 
 export const DEFAULT_SETTINGS: OperationsSettings = {
-  offerTimeoutMinutes: 5,
+  offerTimeoutMinutes: 2,
   maxAssignmentAttempts: 3,
   delayThresholdMinutes: 15,
   fallbackEnabled: false,
