@@ -6,8 +6,10 @@ import { readPartnerAppToken } from '../services/partnerApp'
 import { fetchLiveDeliveriesCached } from '../services/liveDeliveries'
 import { hasFirebaseAdminSession } from '../services/firebaseAuth'
 import { activeQuotaMessage, blockQuotaUntilReset, clearQuotaBlock } from '../services/firestoreQuota'
-import { writeDeliveryAssignment, writeDeliveryBatchAssignment, writeDeliveryBatchCancellation, writeDeliveryBatchUnassign, writeDeliveryBuyerCode, writeDeliveryCancellation, writeDeliveryDetails, writeDeliveryUnassign } from '../services/deliveryWrite'
+import { writeDeliveryAssignment, writeDeliveryBatchAssignment, writeDeliveryBatchCancellation, writeDeliveryBatchUnassign, writeDeliveryCancellation, writeDeliveryDetails, writeDeliveryUnassign } from '../services/deliveryWrite'
 import { buildPartnerAppWriteIntent, type PartnerAppWriteIntent } from '../services/partnerAppIntent'
+import { deliveryBackend } from '../services/deliveryBackend'
+import { assignDeliveryThroughGateway, checkDeliveryGatewaySession } from '../services/deliveryGateway'
 import { writeApplicationDecision, writePartnerAccountStatus, writePartnerProfile, writePartnerVehicle } from '../services/partnerAppWrite'
 import { loadPartnerWriteQueue, savePartnerWriteQueue } from '../services/partnerWriteQueue'
 import { clearDemoLocalWorkflow, hashSharedPayload, hasDemoLocalWorkflow, loadSharedWorkflow, markDemoLocalWorkflow, mergeSharedPayload, readSharedWorkflowMeta, saveSharedWorkflow, toSharedPayload, writeSharedWorkflowMeta } from '../services/sharedState'
@@ -385,8 +387,39 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         : null
 
     try {
+      // Assignment and reassignment go through the DELIVERY gateway only after
+      // its admin session is verified. Legacy records with no matching gateway
+      // job or partner continue through the direct Firestore path below.
+      let gatewayMessage: string | null = null
+      if (intent.kind === 'delivery-assignment') {
+        const gatewayClient = deliveryBackend()
+        if (gatewayClient) {
+          const gateway = await checkDeliveryGatewaySession(gatewayClient)
+          if (gateway.live) {
+            const expiresInSeconds = Number.isFinite(intent.expiresInSeconds) && intent.expiresInSeconds > 0
+              ? intent.expiresInSeconds
+              : Math.max(60, Math.round((Date.parse(intent.expiresAt) - Date.parse(intent.at)) / 1_000))
+            const outcome = await assignDeliveryThroughGateway({
+              client: gatewayClient,
+              deliveryId: intent.deliveryId,
+              partnerAppUid: intent.partnerAppUid,
+              expiresInSeconds,
+              reason: intent.reason || 'Manual assignment from the Admin console.',
+            })
+            if (outcome.status === 'published') {
+              gatewayMessage = outcome.assignmentId
+                ? 'Reassignment published through the DELIVERY gateway.'
+                : 'Offer published through the DELIVERY gateway.'
+            }
+          }
+        }
+      }
+
       const config = latestData.current.partnerApp
-      if (intent.kind === 'application') {
+      if (gatewayMessage) {
+        // The gateway is authoritative for this assignment; do not duplicate
+        // the offer in delivery_app's Firestore collection.
+      } else if (intent.kind === 'application') {
         await writeApplicationDecision({
           config,
           token: readPartnerAppToken(),
@@ -427,7 +460,6 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
           collectAmount: intent.collectAmount,
           note: intent.note,
           dropOtp: intent.dropOtp,
-          buyerOtp: intent.buyerOtp,
           batchId: intent.batchId,
           batchSequence: intent.batchSequence,
           expiresAt: intent.expiresAt,
@@ -510,14 +542,6 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
           at: intent.at,
           children: intent.children,
         })
-      } else if (intent.kind === 'delivery-buyer-code') {
-        await writeDeliveryBuyerCode({
-          config,
-          token: readPartnerAppToken(),
-          deliveryId: intent.deliveryId,
-          buyerOtp: intent.buyerOtp,
-          at: intent.at,
-        })
       } else if (intent.kind === 'partner-details') {
         await writePartnerProfile({
           config,
@@ -568,7 +592,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         targetId: intent.targetId,
         recordId: 'partnerAppUid' in intent ? intent.partnerAppUid : '',
         ok: true,
-        message: intent.kind === 'delivery-assignment'
+        message: gatewayMessage ?? (intent.kind === 'delivery-assignment'
           ? 'Offer published to the partner app.'
           : intent.kind === 'delivery-batch-assignment'
             ? 'Batch published atomically to the partner app.'
@@ -582,11 +606,9 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
                     ? 'Unassigned offer withdrawn from the partner app.'
                     : intent.kind === 'delivery-batch-unassign'
                       ? 'Batch offers withdrawn from the partner app.'
-                      : intent.kind === 'delivery-buyer-code'
-                        ? 'Buyer handover code published to the partner app.'
-                        : intent.kind === 'partner-details'
-                          ? 'Partner details published to the partner app.'
-                          : `${intent.targetType === 'Application' ? intent.decision.toLowerCase() : intent.active ? 'reinstated' : 'suspended'} in delivery_app.`,
+                      : intent.kind === 'partner-details'
+                        ? 'Partner details published to the partner app.'
+                        : `${intent.targetType === 'Application' ? intent.decision.toLowerCase() : intent.active ? 'reinstated' : 'suspended'} in delivery_app.`),
         at: new Date().toISOString(),
         applicationStatus,
         accountStatus,
