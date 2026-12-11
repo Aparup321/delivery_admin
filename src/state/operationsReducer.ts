@@ -3,7 +3,6 @@ import { batchStatusFor, buildManualBatchRoute, DEFAULT_BATCH_CAPACITY, getBatch
 import { DELIVERY_MILESTONES, type AdminAccount, type AdminRole, type AdminSection, type Assignment, type AuditEventType, type AuditLogEntry, type BatchEvent, type BatchRoutePlan, type Delivery, type DeliveryBatch, type DeliveryMilestoneName, type DeliveryProvenance, type DeliveryStatus, type DocumentStatus, type LiveOrderSnapshot, type NotificationCategory, type OperationsState, type Partner, type PartnerAppConfig, type PartnerAppDocument, type PartnerAppRecord, type PartnerAppTicket, type PartnerApplication, type PartnerDetailsUpdate, type PartnerDocumentReview, type PartnerPresence, type PartnerTraining, type Permission } from '../domain/model.ts'
 import { createDemoState } from '../domain/seed.ts'
 import { getPartnerEligibility, getActiveAssignment, hasPartnerAccepted, isLivePartnerApproved, nextPartnerId, liveServiceAreas, livePresenceState } from '../domain/operations.ts'
-import { createBuyerHandoverCode } from '../domain/estimates.ts'
 import { DEFAULT_SUSPENSION_DAYS, formatSuspensionEnd, isValidSuspensionDays, suspensionDaysLabel, suspensionEnd } from '../domain/suspension.ts'
 
 export interface AppFrame {
@@ -16,7 +15,6 @@ export type OperationAction =
   | { type: 'delivery.create'; pickup: string; drop: string; pickupPincode?: string | null; dropPincode?: string | null; pickupLocation?: Delivery['pickupLocation']; dropLocation?: Delivery['dropLocation']; packageSize: Delivery['packageSize']; weight: number; vehicle: Delivery['vehicleRequirement']; scheduledStart: string; scheduledEnd: string; instructions: string; category?: Delivery['category']; itemCount?: number; paymentMode?: Delivery['paymentMode']; earnings?: number | null; customerName?: string; customerPhone?: string; customerUid?: string; orderValue?: number | null; collectAmount?: number | null; provenance?: DeliveryProvenance | null }
   | { type: 'delivery.update'; deliveryId: string; pickup: string; drop: string; pickupPincode?: string | null; dropPincode?: string | null; pickupLocation?: Delivery['pickupLocation']; dropLocation?: Delivery['dropLocation']; packageSize: Delivery['packageSize']; weight: number; vehicle: Delivery['vehicleRequirement']; scheduledStart: string; scheduledEnd: string; instructions: string; category?: Delivery['category']; itemCount?: number; paymentMode?: Delivery['paymentMode']; earnings?: number | null; customerName?: string; customerPhone?: string; customerUid?: string; orderValue?: number | null; collectAmount?: number | null }
   | { type: 'delivery.assign'; deliveryId: string; partnerId: string }
-  | { type: 'delivery.generate-buyer-code'; deliveryId: string }
   | { type: 'delivery.unassign'; deliveryId: string; reason: string }
   | { type: 'delivery.advance'; deliveryId: string }
   | { type: 'delivery.delay'; deliveryId: string; reason: string }
@@ -73,7 +71,6 @@ const permissionByAction: Partial<Record<OperationAction['type'], Permission>> =
   'delivery.create': 'delivery-management',
   'delivery.update': 'delivery-management',
   'delivery.assign': 'assignment',
-  'delivery.generate-buyer-code': 'delivery-management',
   'delivery.unassign': 'assignment',
   'delivery.advance': 'assignment',
   'delivery.delay': 'delivery-management',
@@ -1060,10 +1057,6 @@ function assignPartner(data: OperationsState, deliveryId: string, partnerId: str
   data.assignments.unshift(assignment)
   delivery.assignmentId = assignment.id
   delivery.offerExpiresAt = new Date(new Date(at).getTime() + data.settings.offerTimeoutMinutes * 60_000).toISOString()
-  if (!delivery.buyerOtp) {
-    delivery.buyerOtp = createBuyerHandoverCode()
-    delivery.buyerOtpSource = 'admin'
-  }
   delivery.cancelledByPartner = false
   delivery.cancellationReason = null
   if (reassigningCancelled) {
@@ -1225,10 +1218,6 @@ function assignBatch(
     data.assignments.unshift(assignment)
     order.assignmentId = assignment.id
     order.offerExpiresAt = batch.offerExpiresAt
-    if (!order.buyerOtp) {
-      order.buyerOtp = createBuyerHandoverCode()
-      order.buyerOtpSource = 'admin'
-    }
     order.batchId = batch.id
     order.batchSize = orders.length
     order.batchSequence = index + 1
@@ -1610,19 +1599,6 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
           : `${partner.name} assigned to ${delivery.id}, but this partner is not linked to a partner app account — no offer was sent. Link them under Partners → Partner app first.`,
         kind: partner.partnerAppUid ? 'success' : 'info',
       }
-    }
-    case 'delivery.generate-buyer-code': {
-      const delivery = findDelivery(data, action.deliveryId)
-      if (delivery.status === 'Completed' || delivery.status === 'Cancelled') {
-        throw new Error('Buyer codes cannot be generated for a terminal delivery.')
-      }
-      if (delivery.buyerOtp && delivery.buyerOtpSource === 'admin') {
-        throw new Error('A buyer handover code has already been issued for this delivery.')
-      }
-      delivery.buyerOtp = createBuyerHandoverCode()
-      delivery.buyerOtpSource = 'admin'
-      audit(data, 'Buyer code generated', 'Delivery', delivery.id, 'No code', 'Issued', 'Admin-issued handover code for the buyer. Share it out-of-band; it is not an Admin login OTP.', at)
-      return { message: `Buyer handover code generated for ${delivery.id}. Share it with the buyer; the console will not show it in listings.` }
     }
     case 'delivery.unassign': {
       const delivery = findDelivery(data, action.deliveryId)
@@ -2546,7 +2522,7 @@ function applyAction(data: OperationsState, action: OperationAction): { message:
     }
     case 'settings.save': {
       const next = action.settings
-      if (!Number.isFinite(next.offerTimeoutMinutes) || next.offerTimeoutMinutes < 1 || next.offerTimeoutMinutes > 60) throw new Error('Offer timeout must be between 1 and 60 minutes.')
+      if (!Number.isFinite(next.offerTimeoutMinutes) || next.offerTimeoutMinutes < 1 || next.offerTimeoutMinutes > 60) throw new Error('Partner accept timer must be between 1 and 60 minutes.')
       if (!Number.isInteger(next.maxAssignmentAttempts) || next.maxAssignmentAttempts < 1 || next.maxAssignmentAttempts > 10) throw new Error('Maximum attempts must be from 1 to 10.')
       if (!Number.isFinite(next.delayThresholdMinutes) || next.delayThresholdMinutes < 1 || next.delayThresholdMinutes > 180) throw new Error('Delay threshold must be between 1 and 180 minutes.')
       const previous = JSON.stringify(data.settings)

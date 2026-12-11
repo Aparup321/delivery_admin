@@ -108,8 +108,6 @@ export interface DeliveryAssignmentWrite {
   note: string | null
   /** The console no longer issues a drop-off code; the buyer app provides it. */
   dropOtp: string | null
-  /** Admin-issued buyer handover code, when the console generated one. */
-  buyerOtp?: string | null
   /** Batch membership written by the console; the Partner App ignores it. */
   batchId?: string | null
   batchSize?: number | null
@@ -158,7 +156,6 @@ function deliveryAssignmentFields(write: DeliveryAssignmentWrite) {
     collectAmount: write.collectAmount,
     note: write.note,
     dropOtp: write.dropOtp,
-    ...(write.buyerOtp ? { buyerOtp: write.buyerOtp } : {}),
     ...(write.batchId ? { batchId: write.batchId } : {}),
     ...(write.batchSize ? { batchSize: write.batchSize } : {}),
     ...(write.batchSequence ? { batchSequence: write.batchSequence } : {}),
@@ -198,26 +195,6 @@ export interface DeliveryBatchAssignmentWrite {
   batchId: string
   batchSize: number
   children: DeliveryAssignmentWrite[]
-}
-
-export interface DeliveryBuyerCodeWrite {
-  config: PartnerAppConfig
-  token: string
-  deliveryId: string
-  buyerOtp: string
-  at: string
-}
-
-/** Writes an Admin-issued buyer handover code onto an existing delivery document. */
-export async function writeDeliveryBuyerCode(write: DeliveryBuyerCodeWrite): Promise<void> {
-  await requestDeliveryDocument(
-    write.config,
-    write.token,
-    write.deliveryId,
-    { buyerOtp: write.buyerOtp, updatedAt: write.at },
-    ['buyerOtp', 'updatedAt'],
-    true,
-  )
 }
 
 interface DeliveryCommitWrite {
